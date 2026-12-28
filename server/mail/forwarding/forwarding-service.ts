@@ -2,16 +2,19 @@ import 'server-only';
 
 import { randomToken, sha256Hex } from '@/server/core/crypto';
 import { mapWithConcurrency } from '@/server/core/concurrency';
-import { ConflictError, ValidationError } from '@/server/core/errors';
+import { ConflictError } from '@/server/core/errors';
 import type { AddressWithDomain, Email } from '@/server/core/types';
 import type { EgressBudget } from '@/server/mail/emails/egress-budget';
 import type { MailProvider } from '@/server/providers/types';
 import type {
+  AddressRepository,
   DomainRepository,
   EndpointRepository,
   EventRepository,
   ReplyRelayRepository,
 } from '@/server/repositories/types';
+
+import { resolveMailboxes, type ForwardTarget } from './resolve-mailboxes';
 
 /**
  * Personal-inbox forwarding (plan §19).
@@ -43,12 +46,6 @@ import type {
  * outbound messages in the thread. They do still cost a provider send, which is
  * why they are counted separately rather than not at all.
  */
-export interface ForwardTarget {
-  endpointId: string;
-  recipientId: string;
-  email: string;
-}
-
 export class ForwardingService {
   constructor(
     private readonly endpoints: EndpointRepository,
@@ -57,6 +54,7 @@ export class ForwardingService {
     private readonly provider: MailProvider,
     private readonly ttlDays: number,
     private readonly domains: DomainRepository,
+    private readonly addresses: AddressRepository,
     private readonly egressBudget: EgressBudget = {
       async reserve() {},
     },
@@ -66,8 +64,28 @@ export class ForwardingService {
     email: Email;
     address: AddressWithDomain;
   }): Promise<{ delivered: number; failed: number }> {
-    const targets = await this.targetsFor(input.address.id);
-    if (targets.length === 0) return { delivered: 0, failed: 0 };
+    const { targets, deadEnds } = await resolveMailboxes(
+      {
+        endpoints: this.endpoints,
+        addresses: this.addresses,
+        domains: this.domains,
+      },
+      input.address.id,
+    );
+
+    for (const deadEnd of deadEnds) {
+      await this.events.create({
+        emailId: input.email.id,
+        type: 'personal_forward.failed',
+        metadata: {
+          endpointId: deadEnd.endpointId,
+          recipientId: deadEnd.recipientId,
+          error: `${deadEnd.email} is a MailPiston address with no real inbox connected, so there was nowhere to deliver.`,
+        },
+      });
+    }
+
+    if (targets.length === 0) return { delivered: 0, failed: deadEnds.length };
 
     // The reply address must stay on the same domain as the managed address.
     // A workspace-wide relay made support@one.example appear to reply through
@@ -98,33 +116,10 @@ export class ForwardingService {
     });
 
     const delivered = outcomes.filter(Boolean).length;
-    return { delivered, failed: outcomes.length - delivered };
-  }
-
-  /** Verified, enabled recipients of every enabled email endpoint on the address. */
-  private async targetsFor(addressId: string): Promise<ForwardTarget[]> {
-    const endpoints = await this.endpoints.listForAddress(addressId);
-    const targets: ForwardTarget[] = [];
-
-    for (const endpoint of endpoints) {
-      if (endpoint.type === 'webhook') continue;
-
-      const recipients = await this.endpoints.listRecipients(endpoint.id);
-
-      for (const recipient of recipients) {
-        // Unverified recipients are silently skipped rather than attempted:
-        // an unproven address is exactly the case forwarding must not reach.
-        if (!recipient.verifiedAt || !recipient.enabled) continue;
-
-        targets.push({
-          endpointId: endpoint.id,
-          recipientId: recipient.id,
-          email: recipient.email,
-        });
-      }
-    }
-
-    return targets;
+    return {
+      delivered,
+      failed: outcomes.length - delivered + deadEnds.length,
+    };
   }
 
   private async notify(
@@ -132,8 +127,6 @@ export class ForwardingService {
     { email, address }: { email: Email; address: AddressWithDomain },
     relayDomain: string | null,
   ): Promise<void> {
-    await this.assertExternalTarget(target.email);
-
     if (!relayDomain) {
       throw new ConflictError(
         `Personal forwarding for ${address.email} is disabled until ${address.domainName} is verified and enabled for replies on the Domains page.`,
@@ -211,22 +204,6 @@ export class ForwardingService {
 
     return relayAddress;
   }
-
-  private async assertExternalTarget(email: string): Promise<void> {
-    const domainName = recipientDomain(email);
-    if (!domainName) throw new ValidationError('Forward target is not a valid email address');
-
-    if (await this.domains.findByName(domainName)) {
-      throw new ConflictError(
-        `Refusing to forward to ${email}: it belongs to a domain managed by this MailPiston workspace.`,
-      );
-    }
-  }
-}
-
-function recipientDomain(email: string): string | null {
-  const separator = email.lastIndexOf('@');
-  return separator > 0 ? email.slice(separator + 1).trim().toLowerCase() : null;
 }
 
 function notificationBody(email: Email, managedAddress: string): string {

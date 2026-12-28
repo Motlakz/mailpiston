@@ -542,6 +542,7 @@ describe('InboundService quarantine', () => {
           lists: () => Promise.reject(new Error('database is down')),
           list: () => Promise.reject(new Error('database is down')),
           add: () => Promise.reject(new Error('database is down')),
+          update: () => Promise.reject(new Error('database is down')),
           remove: () => Promise.reject(new Error('database is down')),
           removePattern: () => Promise.reject(new Error('database is down')),
         },
@@ -572,6 +573,9 @@ function listsOf(seed: { allow?: string[]; deny?: string[] }): MailFilterReposit
     lists: async () => ({ allow: seed.allow ?? [], deny: seed.deny ?? [] }),
     list: async () => [],
     add: () => {
+      throw new Error('not needed in this test');
+    },
+    update: () => {
       throw new Error('not needed in this test');
     },
     remove: async () => {},

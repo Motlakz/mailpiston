@@ -4,6 +4,7 @@ import { inboundIngressUrl } from '@/server/core/config';
 import { ConflictError, NotFoundError } from '@/server/core/errors';
 import type { Address, AddressWithDomain } from '@/server/core/types';
 import type { MailProvider } from '@/server/providers/registry';
+import type { ProviderAlias } from '@/server/providers/types';
 import type {
   AddressRepository,
   DomainRepository,
@@ -158,35 +159,11 @@ export class AddressService {
         throw new ConflictError(`Domain ${domain.name} has no provider record`);
       }
 
-      const providerDomainId = domain.providerDomainId;
-      const ingressUrl = inboundIngressUrl();
-
-      // Adopt an alias the provider already holds, the way `create` does. The
-      // local part exists here as an inbound-only route, so the provider may
-      // well have its own alias for it already — creating a second one is a
-      // 400 ("Alias already exists for domain"), not a new alias.
-      const existing = await this.provider.findAlias(
-        providerDomainId,
+      providerAliasId = await this.provisionAlias(
+        domain.providerDomainId,
         address.localPart,
+        input.enabled ?? address.enabled,
       );
-
-      const alias = existing
-        ? await this.provider.updateAlias(existing.id, {
-            domainId: providerDomainId,
-            recipients: Array.from(
-              new Set([...existing.recipients, ingressUrl]),
-            ),
-            enabled: input.enabled ?? address.enabled,
-          })
-        : await this.provider.createAlias({
-            domainId: providerDomainId,
-            localPart: address.localPart,
-            recipients: [ingressUrl],
-            enabled: input.enabled ?? address.enabled,
-            description: 'Managed by MailPiston',
-          });
-
-      providerAliasId = alias.id;
     } else if (
       providerAliasId &&
       input.enabled !== undefined &&
@@ -199,6 +176,63 @@ export class AddressService {
     }
 
     return this.addresses.update(id, { ...input, providerAliasId });
+  }
+
+  /**
+   * Makes an address able to send, if it is not already. Called on the first
+   * send from an address that has only ever received.
+   */
+  async ensureSendable(id: string): Promise<Address> {
+    const address = await this.get(id);
+    if (address.canSend && address.providerAliasId) return address;
+
+    return this.update(id, { canSend: true });
+  }
+
+  /**
+   * Adopts the alias the provider already holds, or creates one.
+   *
+   * The local part exists here as an inbound-only route, so the provider may
+   * well have its own alias for it already — creating a second one is a 400
+   * ("Alias already exists for domain"), not a new alias. Two first sends at
+   * once reach that same 400 through a race, so a failed create looks again
+   * before it is believed.
+   */
+  private async provisionAlias(
+    domainId: string,
+    localPart: string,
+    enabled: boolean,
+  ): Promise<string> {
+    const ingressUrl = inboundIngressUrl();
+
+    const adopt = async (existing: ProviderAlias) => {
+      const alias = await this.provider.updateAlias(existing.id, {
+        domainId,
+        recipients: Array.from(new Set([...existing.recipients, ingressUrl])),
+        enabled,
+      });
+      return alias.id;
+    };
+
+    const existing = await this.provider.findAlias(domainId, localPart);
+    if (existing) return adopt(existing);
+
+    try {
+      const alias = await this.provider.createAlias({
+        domainId,
+        localPart,
+        recipients: [ingressUrl],
+        enabled,
+        description: 'Managed by MailPiston',
+      });
+      return alias.id;
+    } catch (error) {
+      const winner = await this.provider
+        .findAlias(domainId, localPart)
+        .catch(() => null);
+      if (winner) return adopt(winner);
+      throw error;
+    }
   }
 
   /**

@@ -2,7 +2,11 @@ import 'server-only';
 
 import { ConflictError, NotFoundError, ValidationError } from '@/server/core/errors';
 import { encryptSecret, randomToken, sha256Hex } from '@/server/core/crypto';
-import type { Endpoint, EndpointEmailRecipient } from '@/server/core/types';
+import type {
+  AddressWithDomain,
+  Endpoint,
+  EndpointEmailRecipient,
+} from '@/server/core/types';
 import type {
   AddressRepository,
   DomainRepository,
@@ -12,6 +16,7 @@ import type {
 import { assertSafeWebhookUrl } from '../webhooks/url-guard';
 
 import type { OutboundService } from '../emails/outbound-service';
+import { domainOf, resolveMailboxes } from '../forwarding/resolve-mailboxes';
 
 /**
  * Endpoints: typed destinations an address fans out to (plan §13).
@@ -253,11 +258,55 @@ export class EndpointService {
     if (endpoint.type !== 'webhook') {
       const recipients = await this.endpoints.listRecipients(endpointId);
       for (const recipient of recipients) {
-        await this.assertExternalRecipient(recipient.email);
+        const managed = await this.managedAddressFor(recipient.email);
+        if (managed?.id === addressId) {
+          throw new ConflictError(
+            `${recipient.email} cannot forward to itself. Choose a different inbox.`,
+          );
+        }
       }
     }
 
     await this.endpoints.bindToAddress(addressId, endpointId);
+  }
+
+  /** Throws before anything is written if any of these does not exist. */
+  async requireAll(endpointIds: string[]): Promise<void> {
+    for (const id of endpointIds) {
+      if (!(await this.endpoints.findById(id))) {
+        throw new NotFoundError(`Endpoint ${id} not found`);
+      }
+    }
+  }
+
+  /**
+   * Connects every address on a domain to one endpoint. An address the
+   * endpoint already forwards to is skipped: it cannot forward to itself, and
+   * that is no reason to leave the rest of the domain unconnected.
+   */
+  async bindDomain(
+    domainId: string,
+    endpointId: string,
+  ): Promise<{ connected: number }> {
+    await this.requireAll([endpointId]);
+
+    const own = new Set(
+      (await this.endpoints.listRecipients(endpointId)).map((recipient) =>
+        recipient.email.toLowerCase(),
+      ),
+    );
+    const addresses = (await this.addresses.list({ domainId })).filter(
+      (address) => !own.has(address.email.toLowerCase()),
+    );
+
+    if (addresses.length === 0) {
+      throw new ConflictError(
+        'That domain has no addresses to connect. Create one first.',
+      );
+    }
+
+    for (const address of addresses) await this.bind(address.id, endpointId);
+    return { connected: addresses.length };
   }
 
   unbind(addressId: string, endpointId: string): Promise<void> {
@@ -279,7 +328,7 @@ export class EndpointService {
     email: string,
   ): Promise<EndpointEmailRecipient> {
     const endpoint = await this.requireEmailEndpoint(endpointId);
-    await this.assertExternalRecipient(email);
+    const managed = await this.managedAddressFor(email);
 
     if (endpoint.type === 'email') {
       const existing = await this.endpoints.listRecipients(endpointId);
@@ -297,7 +346,14 @@ export class EndpointService {
       }
     }
 
-    return this.endpoints.addRecipient(endpointId, email);
+    const recipient = await this.endpoints.addRecipient(endpointId, email);
+
+    // Proof of control was already given: the address is this workspace's own,
+    // and the inbox behind it answered its own challenge. Mailing a code to it
+    // would only deliver the code back to our own ingress.
+    return managed
+      ? this.endpoints.markRecipientVerified(recipient.id)
+      : recipient;
   }
 
   /**
@@ -363,18 +419,48 @@ export class EndpointService {
     return this.endpoints.removeRecipient(recipientId);
   }
 
-  private async assertExternalRecipient(email: string): Promise<void> {
-    if (!this.domains) return;
+  /**
+   * The managed address a recipient names, or null for an outside inbox.
+   *
+   * Forwarding to one of our own addresses is allowed as long as it leads
+   * somewhere: delivery follows it to the real inbox behind it (see
+   * `resolve-mailboxes.ts`). One that leads nowhere is refused here, because
+   * accepting it would look connected and silently deliver nothing.
+   */
+  private async managedAddressFor(
+    email: string,
+  ): Promise<AddressWithDomain | null> {
+    const domainName = domainOf(email);
+    if (!domainName) {
+      throw new ValidationError('Recipient must be a valid email address');
+    }
+    if (!this.domains || !(await this.domains.findByName(domainName))) {
+      return null;
+    }
 
-    const separator = email.lastIndexOf('@');
-    const domainName = separator > 0 ? email.slice(separator + 1).toLowerCase() : '';
-
-    if (!domainName) throw new ValidationError('Recipient must be a valid email address');
-    if (await this.domains.findByName(domainName)) {
+    const address = await this.addresses.findByEmail(email);
+    if (!address) {
       throw new ConflictError(
-        `A personal forwarding destination cannot use the managed domain ${domainName}; that would create a mail loop.`,
+        `${domainName} is one of your MailPiston domains, but ${email} does not exist yet. Create it on the Addresses page, or enter the real inbox you read, such as your Gmail address.`,
       );
     }
+
+    const { targets } = await resolveMailboxes(
+      {
+        endpoints: this.endpoints,
+        addresses: this.addresses,
+        domains: this.domains,
+      },
+      address.id,
+    );
+
+    if (!address.enabled || targets.length === 0) {
+      throw new ConflictError(
+        `${email} is a MailPiston address with no real inbox connected, so mail sent there would stop. Connect ${email} to the inbox you read first, or add that inbox here directly.`,
+      );
+    }
+
+    return address;
   }
 
   private async requireWebhookEndpoint(endpointId: string): Promise<Endpoint> {

@@ -101,6 +101,8 @@ export function servicesFor(tenantId: string): MailServices {
           assert: () => assertWithinSendLimit(tenantId, repositories.emails),
         },
         egressBudget,
+        // Deferred so building the outbound service does not build this one.
+        { ensureSendable: (id) => bundle.addresses().ensureSendable(id) },
       )),
 
     forwarding: () =>
@@ -111,6 +113,7 @@ export function servicesFor(tenantId: string): MailServices {
         provider(),
         env.RELAY_TOKEN_TTL_DAYS,
         repositories.domains,
+        repositories.addresses,
         egressBudget,
       )),
 

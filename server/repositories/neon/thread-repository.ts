@@ -5,6 +5,7 @@ import {
   desc,
   eq,
   gte,
+  ilike,
   inArray,
   isNotNull,
   isNull,
@@ -18,6 +19,8 @@ import type { Paginated, Thread, ThreadListItem } from '@/server/core/types';
 import { db } from '@/server/db/client';
 import { emails, threads } from '@/server/db/schema';
 import type { ThreadRepository } from '@/server/repositories/types';
+
+import { containsPattern } from './search';
 
 type ThreadRow = typeof threads.$inferSelect;
 
@@ -103,6 +106,7 @@ export class NeonThreadRepository implements ThreadRepository {
     limit?: number;
     cursor?: string | null;
     minMessages?: number;
+    query?: string;
   }): Promise<Paginated<ThreadListItem>> {
     const limit = Math.min(filter.limit ?? DEFAULT_LIMIT, MAX_LIMIT);
 
@@ -110,6 +114,7 @@ export class NeonThreadRepository implements ThreadRepository {
     // just received a reply belongs at the top of the list.
     const cursorDate = filter.cursor ? new Date(filter.cursor) : null;
     const minMessages = filter.minMessages ?? 1;
+    const pattern = filter.query?.trim() ? containsPattern(filter.query) : null;
 
     const counted = db
       .select({
@@ -144,6 +149,28 @@ export class NeonThreadRepository implements ThreadRepository {
           eq(threads.tenantId, this.tenantId),
           cursorDate ? lt(threads.lastMessageAt, cursorDate) : undefined,
           gte(counted.messageCount, minMessages),
+          pattern
+            ? or(
+                ilike(threads.subject, pattern),
+                inArray(
+                  threads.id,
+                  db
+                    .select({ id: sql<string>`${emails.threadId}` })
+                    .from(emails)
+                    .where(
+                      and(
+                        eq(emails.tenantId, this.tenantId),
+                        isNotNull(emails.threadId),
+                        isNull(emails.deletedAt),
+                        or(
+                          ilike(emails.from, pattern),
+                          sql`array_to_string(${emails.to}, ' ') ilike ${pattern}`,
+                        ),
+                      ),
+                    ),
+                ),
+              )
+            : undefined,
         ),
       )
       .orderBy(desc(threads.lastMessageAt))

@@ -15,7 +15,16 @@ export const GET = withApi(
 
 export const POST = withApi(
   async ({ body, tenantId }) => {
-    const address = await servicesFor(tenantId).addresses().create(body);
+    const { endpointIds, ...input } = body;
+    const services = servicesFor(tenantId);
+
+    await services.endpoints().requireAll(endpointIds);
+    const address = await services.addresses().create(input);
+
+    for (const endpointId of endpointIds) {
+      await services.endpoints().bind(address.id, endpointId);
+    }
+
     return NextResponse.json({ data: address }, { status: 201 });
   },
   {

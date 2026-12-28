@@ -52,6 +52,8 @@ export const createAddressSchema = z.object({
    */
   canSend: z.boolean().default(true),
   enabled: z.boolean().default(true),
+  /** Endpoints to connect in the same step. */
+  endpointIds: z.array(z.string().min(1)).max(20).default([]),
 });
 
 export const updateAddressSchema = z
@@ -218,6 +220,10 @@ export const createApiKeySchema = z.object({
   expiresAt: z.iso.datetime().nullable().default(null),
 });
 
+export const updateApiKeySchema = z.object({
+  name: z.string().trim().min(1).max(100),
+});
+
 export type CreateDomainInput = z.infer<typeof createDomainSchema>;
 export type CreateAddressInput = z.infer<typeof createAddressSchema>;
 export type UpdateAddressInput = z.infer<typeof updateAddressSchema>;
@@ -271,6 +277,15 @@ export const createMailFilterSchema = z.object({
   pattern: mailFilterPatternSchema,
   note: z.string().trim().max(200).nullable().default(null),
 });
+
+export const updateMailFilterSchema = z
+  .object({
+    pattern: mailFilterPatternSchema.optional(),
+    note: z.string().trim().max(200).nullable().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one field must be provided',
+  });
 
 export type ReclassifyEmailInput = z.infer<typeof reclassifyEmailSchema>;
 export type BulkEmailActionInput = z.infer<typeof bulkEmailActionSchema>;

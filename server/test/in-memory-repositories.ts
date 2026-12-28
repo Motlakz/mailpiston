@@ -634,6 +634,15 @@ export class InMemoryMailFilterRepository implements MailFilterRepository {
     return entry;
   }
 
+  async update(
+    id: string,
+    data: { pattern?: string; note?: string | null },
+  ): Promise<MailFilterEntry> {
+    const entry = this.rows.find((row) => row.id === id);
+    if (!entry) throw new NotFoundError(`Filter ${id} not found`);
+    return Object.assign(entry, data, { source: 'operator' as const });
+  }
+
   async remove(id: string): Promise<void> {
     const index = this.rows.findIndex((row) => row.id === id);
     if (index !== -1) this.rows.splice(index, 1);
@@ -820,6 +829,13 @@ export class InMemoryEndpointRepository implements EndpointRepository {
       .filter((key) => key.startsWith(`${addressId}:`))
       .map((key) => this.rows.get(key.split(':')[1]))
       .filter((endpoint): endpoint is Endpoint => Boolean(endpoint?.enabled));
+  }
+
+  async listBindings(): Promise<Array<{ addressId: string; endpointId: string }>> {
+    return [...this.bindings].map((key) => {
+      const [addressId, endpointId] = key.split(':');
+      return { addressId, endpointId };
+    });
   }
 
   async bindToAddress(addressId: string, endpointId: string): Promise<void> {

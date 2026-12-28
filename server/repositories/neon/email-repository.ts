@@ -6,10 +6,12 @@ import {
   desc,
   eq,
   gte,
+  ilike,
   inArray,
   isNotNull,
   isNull,
   lt,
+  or,
   sql,
 } from 'drizzle-orm';
 
@@ -42,8 +44,19 @@ import type {
 } from '@/server/repositories/types';
 
 import { isUniqueViolation } from './domain-repository';
+import { containsPattern } from './search';
 
 type EmailRow = typeof emails.$inferSelect;
+
+function textMatches(query: string) {
+  const pattern = containsPattern(query);
+  return or(
+    ilike(emails.from, pattern),
+    ilike(emails.subject, pattern),
+    sql`array_to_string(${emails.to}, ' ') ilike ${pattern}`,
+    ilike(emails.text, pattern),
+  );
+}
 type AttachmentRow = typeof emailAttachments.$inferSelect;
 
 const DEFAULT_LIMIT = 50;
@@ -225,6 +238,7 @@ export class NeonEmailRepository implements EmailRepository {
             ? isNotNull(emails.deletedAt)
             : isNull(emails.deletedAt),
           filter.sender ? fromMatches(filter.sender) : undefined,
+          filter.query?.trim() ? textMatches(filter.query) : undefined,
           cursorDate ? lt(emails.createdAt, cursorDate) : undefined,
         ),
       )

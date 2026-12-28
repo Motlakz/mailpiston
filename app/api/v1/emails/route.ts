@@ -24,6 +24,7 @@ export const GET = withApi(
       direction: direction === 'inbound' || direction === 'outbound' ? direction : undefined,
       addressId: params.get('addressId') ?? undefined,
       threadId: params.get('threadId') ?? undefined,
+      query: params.get('q') ?? undefined,
       statuses: statuses.length > 0 ? statuses : undefined,
       spamVerdicts: spamVerdicts.length > 0 ? spamVerdicts : undefined,
       // Quarantined and binned mail is opted into everywhere in the stack: a

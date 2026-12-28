@@ -109,6 +109,17 @@ export class NeonEndpointRepository implements EndpointRepository {
     return rows.map((row) => toEndpoint(row.endpoint));
   }
 
+  async listBindings(): Promise<Array<{ addressId: string; endpointId: string }>> {
+    return db
+      .select({
+        addressId: addressEndpoints.addressId,
+        endpointId: addressEndpoints.endpointId,
+      })
+      .from(addressEndpoints)
+      .innerJoin(endpoints, eq(addressEndpoints.endpointId, endpoints.id))
+      .where(eq(endpoints.tenantId, this.tenantId));
+  }
+
   async bindToAddress(addressId: string, endpointId: string): Promise<void> {
     await db
       .insert(addressEndpoints)

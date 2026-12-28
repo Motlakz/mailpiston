@@ -104,6 +104,19 @@ export class MailboxService {
     return updated;
   }
 
+  /** A whole conversation into the bin, message by message, so each is restorable. */
+  async binThread(threadId: string): Promise<{ count: number }> {
+    let count = 0;
+
+    // Binned messages leave the listing, so the first page is always the next one.
+    for (;;) {
+      const { items } = await this.emails.list({ threadId, limit: 100 });
+      if (items.length === 0) return { count };
+      for (const email of items) await this.bin(email.id);
+      count += items.length;
+    }
+  }
+
   async restore(id: string): Promise<Email> {
     const email = await this.get(id);
     if (!email.deletedAt) return email;

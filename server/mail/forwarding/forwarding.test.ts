@@ -58,6 +58,7 @@ beforeEach(async () => {
     provider,
     30,
     domains,
+    addresses,
   );
 
   const claimedRelayReplies = new Set<string>();
@@ -288,27 +289,106 @@ describe('personal forwarding', () => {
     expect(notified).not.toContain('stranger@example.net');
   });
 
-  it('fails a legacy managed-domain destination without feeding ingress again', async () => {
-    const endpoint = await endpoints.create({
-      name: 'Unsafe legacy route',
-      type: 'email',
-      enabled: true,
+  describe('a destination that is itself a managed address', () => {
+    async function company(localPart: string) {
+      const domain =
+        (await domains.findByName('company.test')) ??
+        (await domains.create({
+          name: 'company.test',
+          providerDomainId: 'company.test',
+          status: 'verified',
+          dnsRecords: [],
+        }));
+      return addresses.create({
+        domainId: domain.id,
+        localPart,
+        providerAliasId: `alias_${localPart}`,
+        canSend: true,
+        enabled: true,
+      });
+    }
+
+    async function connect(addressId: string, email: string) {
+      const endpoint = await endpoints.create({ name: email, type: 'email', enabled: true });
+      const recipient = await endpoints.addRecipient(endpoint.id, email);
+      await endpoints.markRecipientVerified(recipient.id);
+      await endpoints.bindToAddress(addressId, endpoint.id);
+      return recipient.id;
+    }
+
+    it('follows it to the real inbox and never mails the managed hop', async () => {
+      const [support] = await addresses.list();
+      const me = await company('me');
+      await connect(support.id, 'me@company.test');
+      const phone = await connect(me.id, 'phone@personal.example');
+
+      await inbound.capture(delivery());
+
+      const notified = provider.sentMessages.flatMap((message) => message.to);
+      expect(notified.sort()).toEqual([PERSONAL, 'phone@personal.example'].sort());
+      expect(
+        [...relays.rows.values()].map((row) => row.endpointEmailRecipientId),
+      ).toContain(phone);
     });
-    const recipient = await endpoints.addRecipient(
-      endpoint.id,
-      `support@${DOMAIN}`,
-    );
-    await endpoints.markRecipientVerified(recipient.id);
-    const [address] = await addresses.list();
-    await endpoints.bindToAddress(address.id, endpoint.id);
 
-    await inbound.capture(delivery());
+    it('relays a reply from the real inbox behind the hop to the customer', async () => {
+      const [support] = await addresses.list();
+      const [own] = await endpoints.list();
+      await endpoints.unbindFromAddress(support.id, own.id);
+      const me = await company('me');
+      await connect(support.id, 'me@company.test');
+      await connect(me.id, 'phone@personal.example');
 
-    expect(provider.sentMessages.flatMap((message) => message.to)).toEqual([PERSONAL]);
-    expect(events.rows.some((event) =>
-      event.type === 'personal_forward.failed' &&
-      String(event.metadata.error).includes('managed by this MailPiston workspace'),
-    )).toBe(true);
+      await inbound.capture(delivery());
+      const result = await inbound.capture(
+        relayReply({
+          envelopeSender: 'phone@personal.example',
+          from: 'phone@personal.example',
+        }),
+      );
+
+      expect(result.status).toBe('relayed');
+      expect(provider.sentMessages.at(-1)!.from).toBe(`support@${DOMAIN}`);
+    });
+
+    it('delivers once when two paths lead to one inbox', async () => {
+      const [support] = await addresses.list();
+      const a = await company('a');
+      const b = await company('b');
+      await connect(support.id, 'a@company.test');
+      await connect(support.id, 'b@company.test');
+      await connect(b.id, 'a@company.test');
+      await connect(a.id, PERSONAL);
+
+      await inbound.capture(delivery());
+
+      expect(provider.sentMessages.flatMap((message) => message.to)).toEqual([PERSONAL]);
+      expect(events.rows.some((event) => event.type === 'personal_forward.failed')).toBe(false);
+    });
+
+    it('stops at a circle instead of looping, and still reaches real inboxes', async () => {
+      const [support] = await addresses.list();
+      const me = await company('me');
+      await connect(support.id, 'me@company.test');
+      await connect(me.id, `support@${DOMAIN}`);
+
+      await inbound.capture(delivery());
+
+      expect(provider.sentMessages.flatMap((message) => message.to)).toEqual([PERSONAL]);
+    });
+
+    it('records a dead end where the operator will look for the missing mail', async () => {
+      const [support] = await addresses.list();
+      await company('me');
+      await connect(support.id, 'me@company.test');
+
+      await inbound.capture(delivery());
+
+      expect(events.rows.some((event) =>
+        event.type === 'personal_forward.failed' &&
+        String(event.metadata.error).includes('no real inbox connected'),
+      )).toBe(true);
+    });
   });
 
   it('keeps the message even when forwarding fails outright', async () => {
@@ -324,6 +404,7 @@ describe('personal forwarding', () => {
       } as unknown as MockMailProvider,
       30,
       domains,
+      addresses,
     );
 
     const service = new InboundService(

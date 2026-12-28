@@ -30,8 +30,10 @@ import type {
  *
  * Sending requires a *concrete* provider alias. Forward Email will not
  * authorise a `From:` for an address that only exists behind a domain
- * catch-all (roadmap §5.6), so an inbound-only address is refused here rather
- * than at the provider, where the error would be someone else's vocabulary.
+ * catch-all (roadmap §5.6). That is the provider's bookkeeping, not a decision
+ * the caller made, so an enabled address without an alias is given one on its
+ * first send. Refusing instead meant a product's transactional mail failed with
+ * a 400 about catch-alls that the product could do nothing about.
  */
 export interface SendInput {
   /**
@@ -77,6 +79,10 @@ export class OutboundService {
     },
     private readonly egressBudget: EgressBudget = {
       async reserve() {},
+    },
+    /** Gives an address the provider alias that authorises it as a `From:`. */
+    private readonly senders?: {
+      ensureSendable(addressId: string): Promise<unknown>;
     },
   ) {}
 
@@ -318,13 +324,17 @@ export class OutboundService {
       throw new ConflictError(`Address ${address.email} is disabled`);
     }
 
-    if (!address.canSend || !address.providerAliasId) {
-      throw new ValidationError(
-        `Address ${address.email} is inbound-only. Sending needs a concrete provider alias, which a domain catch-all does not give it.`,
+    if (address.canSend && address.providerAliasId) return address;
+
+    if (!this.senders) {
+      throw new ConflictError(
+        `Address ${address.email} is not set up for sending yet. Turn on sending for it on the Addresses page.`,
       );
     }
 
-    return address;
+    await this.senders.ensureSendable(address.id);
+
+    return (await this.addresses.findByIdWithDomain(address.id)) ?? address;
   }
 
   private async queue(data: {
