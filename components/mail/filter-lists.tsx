@@ -12,6 +12,8 @@ import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { apiRequest, messageFor } from '@/lib/api-client';
 import { matchesQuery } from '@/lib/list-params';
+
+const PAGE_SIZE = 10;
 import type { MailFilterEntry } from '@/server/core/types';
 
 /**
@@ -83,6 +85,12 @@ function FilterList({
   const [pattern, setPattern] = useState('');
   const [note, setNote] = useState('');
   const [editing, setEditing] = useState<MailFilterEntry | null>(null);
+  const [requestedPage, setPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(entries.length / PAGE_SIZE));
+  // Clamped rather than reset: a search or a removal can shorten the list
+  // underneath the page being looked at.
+  const page = Math.min(requestedPage, totalPages);
+  const visible = entries.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -122,7 +130,12 @@ function FilterList({
   return (
     <Card className="gap-0 py-0">
       <CardHeader className="border-b px-5 py-3.5">
-        <h3 className="text-sm font-medium">{title}</h3>
+        <h3 className="text-sm font-medium">
+          {title}{' '}
+          <span className="font-normal text-muted-foreground tabular-nums">
+            {entries.length}
+          </span>
+        </h3>
         <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{caption}</p>
       </CardHeader>
 
@@ -160,7 +173,7 @@ function FilterList({
         </p>
       ) : (
         <ul className="divide-y divide-border">
-          {entries.map((entry) => (
+          {visible.map((entry) => (
             <li
               key={entry.id}
               className="flex items-center gap-3 px-5 py-2"
@@ -200,6 +213,25 @@ function FilterList({
           ))}
         </ul>
       )}
+
+      {totalPages > 1 ? (
+        <nav
+          aria-label={`${title} pages`}
+          className="flex items-center justify-between gap-3 border-t border-border px-5 py-2.5"
+        >
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, entries.length)} of {entries.length}
+          </span>
+          <span className="flex gap-1.5">
+            <Button variant="outline" size="sm" disabled={page === 1} onClick={() => setPage(page - 1)}>
+              Previous
+            </Button>
+            <Button variant="outline" size="sm" disabled={page === totalPages} onClick={() => setPage(page + 1)}>
+              Next
+            </Button>
+          </span>
+        </nav>
+      ) : null}
 
       {editing ? (
         <EditEntry entry={editing} onClose={() => setEditing(null)} />
