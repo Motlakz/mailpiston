@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import { IntentLink as Link } from '@/components/layout/intent-link';
 
 import { Icon } from '@/components/icon';
 import { PageHeader } from '@/components/layout/page-shell';

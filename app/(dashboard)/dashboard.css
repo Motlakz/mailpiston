@@ -62,6 +62,9 @@
 .dashboard-topbar .theme-toggle__option { height: 26px; width: 26px; }
 .dashboard-content { margin-inline: auto; max-width: 96rem; padding: clamp(1.5rem, 3vw, 2.75rem); width: 100%; }
 .dashboard-page { gap: 1.5rem; }
+@keyframes page-in { from { opacity: 0; translate: 0 4px; } }
+.dashboard-page > * { animation: page-in .2s ease-out; }
+.sidebar-active { animation: page-in .16s ease-out; }
 
 .dashboard-page-header { margin-bottom: .35rem; }
 

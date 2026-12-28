@@ -1,6 +1,6 @@
 import { Suspense } from 'react';
 
-import Link from 'next/link';
+import { IntentLink as Link } from '@/components/layout/intent-link';
 
 import { Icon } from '@/components/icon';
 import { ListSearch } from '@/components/layout/list-search';

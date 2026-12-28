@@ -2,6 +2,7 @@ import 'server-only';
 
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { cache } from 'react';
 
 import { isOperatorEmail } from '@/server/core/config';
 import { AuthError, ForbiddenError } from '@/server/core/errors';
@@ -25,8 +26,14 @@ export interface OperatorSession {
   tenantId: string;
 }
 
-/** Reads the current session, or null. Never throws on an anonymous request. */
-export async function getOperatorSession(): Promise<OperatorSession | null> {
+/**
+ * Reads the current session, or null. Never throws on an anonymous request.
+ *
+ * Memoised for the length of one request: the dashboard layout and the page
+ * inside it both ask. Every new request still checks afresh, which is what
+ * makes a revoked operator lose access immediately.
+ */
+export const getOperatorSession = cache(async (): Promise<OperatorSession | null> => {
   const session = await auth.api.getSession({ headers: await headers() });
 
   if (!session?.user) return null;
@@ -48,7 +55,7 @@ export async function getOperatorSession(): Promise<OperatorSession | null> {
     image: session.user.image ?? null,
     tenantId,
   };
-}
+});
 
 /** Server-component guard: redirects to sign-in rather than throwing. */
 export async function requireOperatorPage(): Promise<OperatorSession> {

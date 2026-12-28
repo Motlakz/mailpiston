@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import { IntentLink as Link } from '@/components/layout/intent-link';
 
 import { ListSearch } from '@/components/layout/list-search';
 import { EmptyState, PageHeader } from '@/components/layout/page-shell';

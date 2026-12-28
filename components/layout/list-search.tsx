@@ -65,11 +65,13 @@ export function ListSearch({
       aria-busy={pending}
     >
       <div className="relative min-w-48 flex-1">
-        <Icon
-          name="search"
-          size={13}
-          className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
-        />
+        <span className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground">
+          <Icon
+            name={pending ? 'pending' : 'search'}
+            size={13}
+            className={pending ? 'animate-spin' : undefined}
+          />
+        </span>
         <Input
           ref={input}
           type="search"
