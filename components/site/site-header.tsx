@@ -16,7 +16,7 @@ export function SiteHeader() {
       </nav>
       <div className="site-header__actions">
         <ThemeToggle />
-        <Link className="button button--nav" href="/sign-in">
+        <Link className="button button--nav" href="/sign-in" prefetch={false}>
           Sign in
           <HugeiconsIcon icon={Login03Icon} size={17} strokeWidth={1.8} />
         </Link>

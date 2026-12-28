@@ -1,7 +1,6 @@
 'use client';
 
-import { useEffect, useId, useSyncExternalStore } from 'react';
-import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
+import { useEffect, useSyncExternalStore } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { ComputerIcon, Moon02Icon, Sun03Icon } from '@hugeicons/core-free-icons';
 
@@ -36,11 +35,6 @@ export function ThemeToggle() {
    * the real value arrives on the client's first commit.
    */
   const choice = useSyncExternalStore(subscribe, readChoice, () => 'system' as const);
-  const reduceMotion = useReducedMotion();
-  // The page renders this control more than once (header and footer). A shared
-  // layout id would make framer-motion treat those as one element and slide the
-  // lit segment between them, so each instance gets its own group.
-  const group = useId();
 
   // Following the system means following it as it changes, not only as it was
   // when the page loaded. No state is set here — only the document class.
@@ -72,30 +66,22 @@ export function ThemeToggle() {
   }
 
   return (
-    <LayoutGroup id={group}>
-      <div className="theme-toggle" data-choice={choice} role="group" aria-label="Colour theme">
-        {OPTIONS.map(({ value, label, icon }) => (
-          <button
-            key={value}
-            type="button"
-            className="theme-toggle__option"
-            aria-pressed={choice === value}
-            aria-label={label}
-            title={label}
-            onClick={() => select(value)}
-          >
-            {choice === value && (
-              <motion.span
-                className="theme-toggle__thumb"
-                layoutId={`${group}-thumb`}
-                transition={reduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 380, damping: 32 }}
-              />
-            )}
-            <HugeiconsIcon icon={icon} size={15} strokeWidth={2} />
-          </button>
-        ))}
-      </div>
-    </LayoutGroup>
+    <div className="theme-toggle" data-choice={choice} role="group" aria-label="Colour theme">
+      <span className="theme-toggle__thumb" aria-hidden />
+      {OPTIONS.map(({ value, label, icon }) => (
+        <button
+          key={value}
+          type="button"
+          className="theme-toggle__option"
+          aria-pressed={choice === value}
+          aria-label={label}
+          title={label}
+          onClick={() => select(value)}
+        >
+          <HugeiconsIcon icon={icon} size={15} strokeWidth={2} />
+        </button>
+      ))}
+    </div>
   );
 }
 

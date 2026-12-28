@@ -14,7 +14,7 @@ export function SiteFooter() {
         <nav className="site-footer__nav" aria-label="Footer navigation">
           <a href="#ownership">Principles</a>
           <a href="#pricing">Access</a>
-          <Link href="/sign-in">Sign in</Link>
+          <Link href="/sign-in" prefetch={false}>Sign in</Link>
         </nav>
       </div>
 

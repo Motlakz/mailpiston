@@ -1,24 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import {
-  Background,
-  BackgroundVariant,
-  MarkerType,
-  ReactFlow,
-  type Edge,
-  type Node,
-} from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
+import dynamic from "next/dynamic";
+import { useEffect, useRef, useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  CheckmarkCircle02Icon,
-  Database01Icon,
-  Mail01Icon,
-  ShieldKeyIcon,
-  WorkflowCircle01Icon,
-} from "@hugeicons/core-free-icons";
+import { CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
+
+// The diagram library outweighs the rest of the page, and sits below the fold.
+const FlowDiagram = dynamic(() => import("./flow-diagram"), { ssr: false });
 
 const flowModes = [
   {
@@ -49,19 +37,35 @@ const flowModes = [
 
 export function MailFlowDemo() {
   const [activeId, setActiveId] = useState<(typeof flowModes)[number]["id"]>("receive");
-  const reduceMotion = useReducedMotion();
+  const [touched, setTouched] = useState(false);
+  const [near, setNear] = useState(false);
+  const map = useRef<HTMLDivElement>(null);
   const active = flowModes.find((mode) => mode.id === activeId) ?? flowModes[0];
-  const graph = useMemo(() => createFlowGraph(active.id), [active.id]);
+
+  useEffect(() => {
+    const node = map.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        setNear(true);
+        observer.disconnect();
+      },
+      { rootMargin: "500px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
 
   return (
-    <div className="flow-demo" id="flow-canvas" aria-label="Interactive MailPiston email flow demonstration">
+    <div className="flow-demo" id="flow-canvas" role="group" aria-label="Interactive MailPiston email flow demonstration">
       <div className="flow-demo__tabs" role="tablist" aria-label="Email workflow stages">
         {flowModes.map((mode) => (
           <button
             className={mode.id === activeId ? "flow-tab is-active" : "flow-tab"}
             id={`flow-tab-${mode.id}`}
             key={mode.id}
-            onClick={() => setActiveId(mode.id)}
+            onClick={() => { setActiveId(mode.id); setTouched(true); }}
             role="tab"
             aria-controls="flow-panel"
             aria-selected={mode.id === activeId}
@@ -73,17 +77,12 @@ export function MailFlowDemo() {
       </div>
 
       <div className="flow-demo__body">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            animate={{ opacity: 1, y: 0 }}
-            className="flow-demo__copy"
-            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8 }}
-            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
+          <div
+            className={touched ? "flow-demo__copy swap-in" : "flow-demo__copy"}
             key={active.id}
             role="tabpanel"
             id="flow-panel"
             aria-labelledby={`flow-tab-${active.id}`}
-            transition={{ duration: reduceMotion ? 0 : 0.24, ease: "easeOut" }}
           >
             <span className="eyebrow eyebrow--small">{active.event}</span>
             <h3>{active.title}</h3>
@@ -92,98 +91,13 @@ export function MailFlowDemo() {
               <HugeiconsIcon icon={CheckmarkCircle02Icon} size={17} strokeWidth={1.8} />
               {active.status}
             </span>
-          </motion.div>
-        </AnimatePresence>
+          </div>
 
-        <div className={`route-map route-map--${active.id}`} aria-label={`${active.label} routing diagram`}>
-          <ReactFlow
-            nodes={graph.nodes}
-            edges={graph.edges}
-            fitView
-            fitViewOptions={{ padding: 0.18 }}
-            minZoom={0.65}
-            maxZoom={1.1}
-            nodesDraggable={false}
-            nodesConnectable={false}
-            elementsSelectable={false}
-            panOnDrag={false}
-            zoomOnDoubleClick={false}
-            zoomOnPinch={false}
-            zoomOnScroll={false}
-            preventScrolling={false}
-          >
-            <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-          </ReactFlow>
+        <div ref={map} className={`route-map route-map--${active.id}`} role="img" aria-label={`${active.label} routing diagram`}>
+          {near ? <FlowDiagram mode={active.id} /> : null}
         </div>
       </div>
     </div>
-  );
-}
-
-type FlowModeId = (typeof flowModes)[number]["id"];
-
-function createFlowGraph(mode: FlowModeId): { nodes: Node[]; edges: Edge[] } {
-  const destination = mode === "reply"
-    ? { overline: "Private reply", value: "you@personal.com", icon: ShieldKeyIcon }
-    : mode === "route"
-      ? { overline: "Destinations", value: "Inbox + webhook", icon: Database01Icon }
-      : { overline: "Canonical record", value: "Thread #MP-1042", icon: Database01Icon };
-
-  const nodes: Node[] = [
-    {
-      id: "sender",
-      type: "input",
-      position: { x: 24, y: 30 },
-      className: "flow-node flow-node--sender",
-      data: { label: <FlowNodeLabel icon={Mail01Icon} overline="Customer" value="alex@outside.co" /> },
-    },
-    {
-      id: "core",
-      position: { x: 245, y: 142 },
-      className: "flow-node flow-node--core",
-      data: { label: <FlowNodeLabel icon={WorkflowCircle01Icon} overline="MailPiston" value="support@yourdomain.com" /> },
-    },
-    {
-      id: "destination",
-      type: "output",
-      position: { x: 500, y: 264 },
-      className: "flow-node flow-node--destination",
-      data: { label: <FlowNodeLabel icon={destination.icon} overline={destination.overline} value={destination.value} /> },
-    },
-  ];
-
-  const edges: Edge[] = [
-    {
-      id: `sender-core-${mode}`,
-      source: "sender",
-      target: "core",
-      animated: true,
-      type: "smoothstep",
-      markerEnd: { type: MarkerType.ArrowClosed },
-      label: mode === "receive" ? "verified event" : mode === "route" ? "rule match" : "signed relay",
-      className: "flow-edge",
-    },
-    {
-      id: `core-destination-${mode}`,
-      source: "core",
-      target: "destination",
-      animated: true,
-      type: "smoothstep",
-      markerEnd: { type: MarkerType.ArrowClosed },
-      label: mode === "receive" ? "stored once" : mode === "route" ? "fan-out" : "identity restored",
-      className: "flow-edge flow-edge--accent",
-    },
-  ];
-
-  return { nodes, edges };
-}
-
-function FlowNodeLabel({ icon, overline, value }: { icon: typeof Mail01Icon; overline: string; value: string }) {
-  return (
-    <span className="flow-node__content">
-      <span className="flow-node__icon"><HugeiconsIcon icon={icon} size={19} strokeWidth={1.7} /></span>
-      <span><small>{overline}</small><strong>{value}</strong></span>
-    </span>
   );
 }
 
