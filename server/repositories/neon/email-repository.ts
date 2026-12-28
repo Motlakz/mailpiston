@@ -127,13 +127,7 @@ export class NeonEmailRepository implements EmailRepository {
         return {
           duplicate: false as const,
           email: toEmail(emailRow),
-          event: {
-            id: eventRow.id,
-            emailId: eventRow.emailId,
-            type: eventRow.type,
-            metadata: (eventRow.metadata ?? {}) as Record<string, unknown>,
-            occurredAt: eventRow.occurredAt,
-          } satisfies MailEvent,
+          event: toEvent(eventRow),
         };
       });
     } catch (error) {
@@ -142,6 +136,27 @@ export class NeonEmailRepository implements EmailRepository {
       }
       throw error;
     }
+  }
+
+  async findCaptured(
+    fingerprint: string,
+  ): Promise<{ email: Email; event: MailEvent } | null> {
+    const [row] = await db
+      .select({ email: emails, event: mailEvents })
+      .from(emails)
+      .innerJoin(
+        mailEvents,
+        and(
+          eq(mailEvents.emailId, emails.id),
+          eq(mailEvents.type, 'email.received'),
+        ),
+      )
+      .where(
+        and(eq(emails.tenantId, this.tenantId), eq(emails.fingerprint, fingerprint)),
+      )
+      .limit(1);
+
+    return row ? { email: toEmail(row.email), event: toEvent(row.event) } : null;
   }
 
   async countOutboundSince(since: Date): Promise<number> {
@@ -667,6 +682,16 @@ function senderExpression(pattern: string): string {
   return value.includes('@')
     ? `(^|[<\\s"'])${escaped}>?\\s*$`
     : `[@.]${escaped}>?\\s*$`;
+}
+
+function toEvent(row: typeof mailEvents.$inferSelect): MailEvent {
+  return {
+    id: row.id,
+    emailId: row.emailId,
+    type: row.type,
+    metadata: (row.metadata ?? {}) as Record<string, unknown>,
+    occurredAt: row.occurredAt,
+  };
 }
 
 function toEmail(row: EmailRow): Email {

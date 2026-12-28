@@ -3,14 +3,25 @@ import 'server-only';
 import { messageUrl } from '@/server/core/config';
 import { randomToken, sha256Hex } from '@/server/core/crypto';
 import { mapWithConcurrency } from '@/server/core/concurrency';
-import { ConflictError } from '@/server/core/errors';
-import type { AddressWithDomain, Email } from '@/server/core/types';
+import { ConflictError, NotFoundError, RateLimitError } from '@/server/core/errors';
+import { newId } from '@/server/core/ids';
+import type {
+  AddressWithDomain,
+  Email,
+  EndpointDelivery,
+  MailEvent,
+} from '@/server/core/types';
 import type { LoadedAttachments } from '@/server/mail/attachments/attachment-store';
 import type { EgressBudget } from '@/server/mail/emails/egress-budget';
 import type { MailProvider } from '@/server/providers/types';
+import { retryDelayMs } from '@/server/mail/webhooks/retry-schedule';
+import type { RetryScheduler } from '@/server/mail/webhooks/retry-scheduler';
+import type { AttemptResult } from '@/server/mail/webhooks/webhook-service';
 import type {
   AddressRepository,
+  DeliveryRepository,
   DomainRepository,
+  EmailRepository,
   EndpointRepository,
   EventRepository,
   ReplyRelayRepository,
@@ -38,120 +49,285 @@ import { resolveMailboxes, type ForwardTarget } from './resolve-mailboxes';
  * a leaked table must not hand anyone a usable one.
  *
  * **A forwarding failure never fails ingress.** The message is already durable
- * by the time this runs. Rejecting the provider's POST because a personal
- * mailbox was unreachable would make the provider retry a delivery we already
- * hold, and the retry would deduplicate — the operator would simply never see
- * the mail.
+ * by the time this runs, so an unreachable mailbox is ours to retry, not the
+ * provider's.
+ *
+ * **Every copy is a delivery row**, claimed and retried on the same schedule as
+ * a webhook. Without one, a provider timeout or a crash between capture and
+ * send lost the personal copy for good, and nothing said so.
+ *
+ * Delivery is therefore at least once. A crash after the provider accepted the
+ * copy but before we recorded it sends a second one, which is the right way
+ * round: this goes to the operator's own inbox, where a repeat is a nuisance
+ * and a gap is a customer nobody answered.
  *
  * Notifications are internal deliveries, not customer-facing mail: they get
  * their own `personal_forward.*` events and are deliberately not persisted as
  * outbound messages in the thread. They do still cost a provider send, which is
  * why they are counted separately rather than not at all.
  */
+export interface ForwardingDependencies {
+  /** Travels with a scheduled retry, which runs with no request behind it. */
+  tenantId: string;
+  endpoints: EndpointRepository;
+  relays: ReplyRelayRepository;
+  events: EventRepository;
+  provider: MailProvider;
+  ttlDays: number;
+  domains: DomainRepository;
+  addresses: AddressRepository;
+  emails: Pick<EmailRepository, 'findById'>;
+  deliveries: DeliveryRepository;
+  scheduler: RetryScheduler;
+  egressBudget?: EgressBudget;
+  /** The message's stored files, so a forward carries what the original did. */
+  files?: { loadForSending(email: Email): Promise<LoadedAttachments> };
+}
+
+/** Longer than a provider call with 18 MB of files; shorter than a retry gap. */
+const LEASE_MS = 2 * 60 * 1000;
+
+interface ForwardContext {
+  email: Email;
+  address: AddressWithDomain;
+  target: ForwardTarget;
+  files: () => Promise<LoadedAttachments>;
+}
+
 export class ForwardingService {
-  constructor(
-    private readonly endpoints: EndpointRepository,
-    private readonly relays: ReplyRelayRepository,
-    private readonly events: EventRepository,
-    private readonly provider: MailProvider,
-    private readonly ttlDays: number,
-    private readonly domains: DomainRepository,
-    private readonly addresses: AddressRepository,
-    private readonly egressBudget: EgressBudget = {
-      async reserve() {},
-    },
-    /** The message's stored files, so a forward carries what the original did. */
-    private readonly files: {
-      loadForSending(email: Email): Promise<LoadedAttachments>;
-    } = {
-      async loadForSending() {
-        return { attachments: [], omitted: [] };
-      },
-    },
-  ) {}
+  constructor(private readonly deps: ForwardingDependencies) {}
 
   async forward(input: {
     email: Email;
     address: AddressWithDomain;
-  }): Promise<{ delivered: number; failed: number }> {
+    /** The `email.received` event. One delivery per inbox hangs off it. */
+    event: MailEvent;
+    /** Finishing an earlier run, so findings it already recorded are not news. */
+    resumed?: boolean;
+  }): Promise<{ delivered: number; failed: number; skipped: number }> {
     const { targets, deadEnds } = await resolveMailboxes(
-      {
-        endpoints: this.endpoints,
-        addresses: this.addresses,
-        domains: this.domains,
-      },
+      this.deps,
       input.address.id,
     );
 
-    for (const deadEnd of deadEnds) {
-      await this.events.create({
+    for (const deadEnd of input.resumed ? [] : deadEnds) {
+      await this.deps.events.create({
         emailId: input.email.id,
         type: 'personal_forward.failed',
         metadata: {
           endpointId: deadEnd.endpointId,
           recipientId: deadEnd.recipientId,
           error: `${deadEnd.email} is a MailPiston address with no real inbox connected, so there was nowhere to deliver.`,
+          final: true,
         },
       });
     }
 
-    if (targets.length === 0) return { delivered: 0, failed: deadEnds.length };
+    // Read once, and only if somebody is actually owed a copy.
+    let loading: Promise<LoadedAttachments> | undefined;
+    const files = () => (loading ??= this.loadFiles(input.email));
 
-    // The reply address must stay on the same domain as the managed address.
-    // A workspace-wide relay made support@one.example appear to reply through
-    // reply+token@another.example when both domains belonged to one operator.
-    const relayDomain = await this.domains.findByName(input.address.domainName);
-    const files = await this.loadFiles(input.email);
     const outcomes = await mapWithConcurrency(targets, 5, async (target) => {
-      try {
-        await this.notify(
-          target,
-          { ...input, files },
-          relayDomain?.relayEnabled && relayDomain.status === 'verified'
-            ? relayDomain.name
-            : null,
-        );
-        return true;
-      } catch (error) {
-        await this.events.create({
-          emailId: input.email.id,
-          type: 'personal_forward.failed',
-          metadata: {
-            endpointId: target.endpointId,
-            recipientId: target.recipientId,
-            error: (error as Error).message,
-          },
-        });
-        return false;
-      }
+      const { delivery, created } = await this.deps.deliveries.enqueue({
+        endpointId: target.endpointId,
+        eventId: input.event.id,
+        recipientId: target.recipientId,
+      });
+
+      if (!created) return 'skipped' as const;
+
+      const result = await this.attemptDelivery(delivery.id, {
+        email: input.email,
+        address: input.address,
+        target,
+        files,
+      });
+
+      if (result.skipped) return 'skipped' as const;
+      return result.ok ? ('delivered' as const) : ('failed' as const);
     });
 
-    const delivered = outcomes.filter(Boolean).length;
+    const count = (kind: (typeof outcomes)[number]) =>
+      outcomes.filter((outcome) => outcome === kind).length;
+
     return {
-      delivered,
-      failed: outcomes.length - delivered + deadEnds.length,
+      delivered: count('delivered'),
+      failed: count('failed') + deadEnds.length,
+      skipped: count('skipped'),
+    };
+  }
+
+  /** A scheduled, recovered, or manual attempt. Claims before doing anything. */
+  attempt(deliveryId: string): Promise<AttemptResult> {
+    return this.attemptDelivery(deliveryId);
+  }
+
+  private async attemptDelivery(
+    deliveryId: string,
+    preloaded?: ForwardContext,
+  ): Promise<AttemptResult> {
+    const claimed = await this.deps.deliveries.claim(
+      deliveryId,
+      newId('run'),
+      LEASE_MS,
+    );
+
+    if (!claimed) return { skipped: true, reason: 'already-claimed-or-complete' };
+
+    let context = preloaded;
+
+    try {
+      context ??= await this.loadContext(claimed);
+      await this.notify(context);
+    } catch (error) {
+      return this.recordFailure(claimed, context?.email.id ?? null, error as Error);
+    }
+
+    await this.deps.deliveries.markDelivered(claimed.id, null);
+    await this.deps.events.create({
+      emailId: context.email.id,
+      type: 'personal_forward.delivered',
+      metadata: {
+        endpointId: context.target.endpointId,
+        recipientId: context.target.recipientId,
+        deliveryId: claimed.id,
+        attempt: claimed.attempt + 1,
+        hasRelay: true,
+      },
+    });
+
+    return {
+      skipped: false,
+      deliveryId: claimed.id,
+      ok: true,
+      responseCode: null,
+      error: null,
+    };
+  }
+
+  /**
+   * Everything a retry needs, read fresh.
+   *
+   * The recipient is re-checked rather than trusted from the first attempt: an
+   * inbox disconnected an hour ago must not receive mail because a retry was
+   * already on its way.
+   */
+  private async loadContext(delivery: EndpointDelivery): Promise<ForwardContext> {
+    const event = await this.deps.events.findById(delivery.eventId);
+    const email = event?.emailId
+      ? await this.deps.emails.findById(event.emailId)
+      : null;
+    const address = email?.addressId
+      ? await this.deps.addresses.findByIdWithDomain(email.addressId)
+      : null;
+
+    if (!email || email.deletedAt || !address) {
+      throw new NotFoundError('The message this copy was for no longer exists');
+    }
+
+    const [endpoint, recipient] = await Promise.all([
+      this.deps.endpoints.findById(delivery.endpointId),
+      delivery.recipientId
+        ? this.deps.endpoints.findRecipient(delivery.recipientId)
+        : null,
+    ]);
+
+    if (!endpoint?.enabled || !recipient?.verifiedAt || !recipient.enabled) {
+      throw new NotFoundError('That inbox is no longer connected');
+    }
+
+    return {
+      email,
+      address,
+      target: {
+        endpointId: endpoint.id,
+        recipientId: recipient.id,
+        email: recipient.email,
+      },
+      files: () => this.loadFiles(email),
+    };
+  }
+
+  private async recordFailure(
+    delivery: EndpointDelivery,
+    emailId: string | null,
+    error: Error,
+  ): Promise<AttemptResult> {
+    const nextAttempt = delivery.attempt + 2;
+    const delayMs = retryDelay(error, nextAttempt);
+
+    // State first, schedule second, as for webhooks: a lost schedule leaves a
+    // due row that the recovery sweep finds.
+    await this.deps.deliveries.markFailed(
+      delivery.id,
+      null,
+      error.message,
+      delayMs === null ? null : new Date(Date.now() + delayMs),
+    );
+
+    await this.deps.events.create({
+      emailId,
+      type: 'personal_forward.failed',
+      metadata: {
+        endpointId: delivery.endpointId,
+        recipientId: delivery.recipientId,
+        deliveryId: delivery.id,
+        error: error.message,
+        attempt: delivery.attempt + 1,
+        final: delayMs === null,
+      },
+    });
+
+    if (delayMs !== null) {
+      try {
+        await this.deps.scheduler.scheduleRetry({
+          tenantId: this.deps.tenantId,
+          deliveryId: delivery.id,
+          attempt: nextAttempt,
+          delayMs,
+        });
+      } catch (scheduleError) {
+        console.error('Could not schedule a forward retry', delivery.id, scheduleError);
+      }
+    }
+
+    return {
+      skipped: false,
+      deliveryId: delivery.id,
+      ok: false,
+      responseCode: null,
+      error: error.message,
     };
   }
 
   /** A copy without its files still beats no copy, so this never throws. */
   private async loadFiles(email: Email): Promise<LoadedAttachments> {
     try {
-      return await this.files.loadForSending(email);
+      return (
+        (await this.deps.files?.loadForSending(email)) ?? {
+          attachments: [],
+          omitted: [],
+        }
+      );
     } catch (error) {
       console.error('Could not load attachments to forward', email.id, error);
       return { attachments: [], omitted: ['Attachments'] };
     }
   }
 
-  private async notify(
-    target: ForwardTarget,
-    {
-      email,
-      address,
-      files,
-    }: { email: Email; address: AddressWithDomain; files: LoadedAttachments },
-    relayDomain: string | null,
-  ): Promise<void> {
+  private async notify({
+    email,
+    address,
+    target,
+    files: loadFiles,
+  }: ForwardContext): Promise<void> {
+    // The reply address must stay on the same domain as the managed address.
+    // A workspace-wide relay made support@one.example appear to reply through
+    // reply+token@another.example when both domains belonged to one operator.
+    const domain = await this.deps.domains.findByName(address.domainName);
+    const relayDomain =
+      domain?.relayEnabled && domain.status === 'verified' ? domain.name : null;
+
     if (!relayDomain) {
       throw new ConflictError(
         `Personal forwarding for ${address.email} is disabled until ${address.domainName} is verified and enabled for replies on the Domains page.`,
@@ -161,17 +337,18 @@ export class ForwardingService {
       throw new ConflictError('Personal forwarding needs a thread for safe reply routing');
     }
 
-    await this.egressBudget.reserve({
+    await this.deps.egressBudget?.reserve({
       kind: 'personal_forward',
       recipient: target.email,
     });
 
-    await this.events.create({
+    await this.deps.events.create({
       emailId: email.id,
       type: 'personal_forward.queued',
       metadata: { endpointId: target.endpointId, recipientId: target.recipientId },
     });
 
+    const files = await loadFiles();
     const replyTo = await this.mintRelayAddress({
       addressId: address.id,
       threadId: email.threadId,
@@ -179,7 +356,7 @@ export class ForwardingService {
       relayDomain,
     });
 
-    await this.provider.send({
+    await this.deps.provider.send({
       // The managed address does the sending; the customer's name survives as
       // a display name so the notification reads like the original.
       from: `${quoteDisplayName(`${displayNameOf(email.from)} via ${address.email}`)} <${address.email}>`,
@@ -199,15 +376,6 @@ export class ForwardingService {
       },
     });
 
-    await this.events.create({
-      emailId: email.id,
-      type: 'personal_forward.delivered',
-      metadata: {
-        endpointId: target.endpointId,
-        recipientId: target.recipientId,
-        hasRelay: true,
-      },
-    });
   }
 
   private async mintRelayAddress(input: {
@@ -219,17 +387,34 @@ export class ForwardingService {
     const token = randomToken(24);
     const relayAddress = `reply+${token}@${input.relayDomain}`;
 
-    await this.relays.create({
+    await this.deps.relays.create({
       tokenHash: sha256Hex(token),
       relayDomain: input.relayDomain,
       addressId: input.addressId,
       threadId: input.threadId,
       endpointEmailRecipientId: input.recipientId,
-      expiresAt: new Date(Date.now() + this.ttlDays * 24 * 60 * 60 * 1000),
+      expiresAt: new Date(Date.now() + this.deps.ttlDays * 24 * 60 * 60 * 1000),
     });
 
     return relayAddress;
   }
+}
+
+/**
+ * When to try again, or null for never.
+ *
+ * A missing inbox or a domain not set up for replies will not fix itself, so
+ * those stop at once and wait for the operator's Retry. Running into our own
+ * sending limit will, but not before the window rolls over; retrying sooner
+ * would only use up the schedule.
+ */
+function retryDelay(error: Error, nextAttempt: number): number | null {
+  if (error instanceof ConflictError || error instanceof NotFoundError) return null;
+
+  const delayMs = retryDelayMs(nextAttempt);
+  if (delayMs === null || !(error instanceof RateLimitError)) return delayMs;
+
+  return Math.max(delayMs, error.resetAt - Date.now() + 1_000);
 }
 
 function notificationBody(

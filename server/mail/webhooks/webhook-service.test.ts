@@ -14,6 +14,7 @@ import {
 import { MAILPISTON_HEADERS, verifyWebhook } from '@/sdk/src/signing';
 import type { MailpistonWebhookEvent } from '@/sdk/src/payload';
 
+import type { SafeFetch } from './safe-fetch';
 import { MAX_ATTEMPTS, RETRY_DELAYS_MS } from './retry-schedule';
 import { noRetryScheduler, type RetryScheduler } from './retry-scheduler';
 import { WebhookService } from './webhook-service';
@@ -49,7 +50,7 @@ function recordingFetch(
     const call = { url: String(input), init: init ?? {} };
     calls.push(call);
     return responder(call);
-  }) as unknown as typeof fetch;
+  }) as unknown as SafeFetch;
 
   return { impl, calls };
 }
@@ -74,7 +75,7 @@ function recordingScheduler() {
 }
 
 function serviceWith(
-  fetchImpl: typeof fetch,
+  fetchImpl: SafeFetch,
   scheduler: RetryScheduler = noRetryScheduler,
   maxResponseBytes = 16_384,
 ): WebhookService {

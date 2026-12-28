@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, asc, desc, eq, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lt, lte, or, sql } from 'drizzle-orm';
 
 import { APIError } from '@/server/core/errors';
 import { newId } from '@/server/core/ids';
@@ -191,7 +191,7 @@ export class NeonDeliveryRepository implements DeliveryRepository {
     return row ? toDelivery(row) : null;
   }
 
-  async markDelivered(id: string, responseCode: number): Promise<void> {
+  async markDelivered(id: string, responseCode: number | null): Promise<void> {
     await db
       .update(endpointDeliveries)
       .set({
@@ -247,6 +247,26 @@ export class NeonDeliveryRepository implements DeliveryRepository {
           eq(endpointDeliveries.id, id),
         ),
       );
+  }
+
+  async countFailedSince(
+    since: Date,
+  ): Promise<{ inboxes: number; webhooks: number }> {
+    const [row] = await db
+      .select({
+        inboxes: sql<number>`count(${endpointDeliveries.recipientId})::int`,
+        total: sql<number>`count(*)::int`,
+      })
+      .from(endpointDeliveries)
+      .where(
+        and(
+          eq(endpointDeliveries.tenantId, this.tenantId),
+          eq(endpointDeliveries.status, 'failed'),
+          gte(endpointDeliveries.updatedAt, since),
+        ),
+      );
+
+    return { inboxes: row.inboxes, webhooks: row.total - row.inboxes };
   }
 
   async listForEvent(eventId: string): Promise<EndpointDelivery[]> {

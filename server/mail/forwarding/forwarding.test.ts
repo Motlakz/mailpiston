@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { sha256Hex } from '@/server/core/crypto';
+import { RateLimitError } from '@/server/core/errors';
 import { OutboundService } from '@/server/mail/emails/outbound-service';
 import { InboundService } from '@/server/mail/inbound/inbound-service';
 import { DefaultThreadResolver } from '@/server/mail/threads/thread-resolver';
@@ -8,6 +9,7 @@ import { MockMailProvider } from '@/server/providers/mock/provider';
 import type { NormalizedInboundEmail } from '@/server/providers/types';
 import {
   InMemoryAddressRepository,
+  InMemoryDeliveryRepository,
   InMemoryDomainRepository,
   InMemoryEmailRepository,
   InMemoryEndpointRepository,
@@ -37,6 +39,36 @@ let inbound: InboundService;
 let outbound: OutboundService;
 let recipientId: string;
 let relayAttempts: number;
+let deliveries: InMemoryDeliveryRepository;
+let scheduled: Array<{ deliveryId: string; attempt: number; delayMs: number }>;
+
+function forwardingWith(sender: MockMailProvider): ForwardingService {
+  return new ForwardingService({
+    tenantId: 'ten_test',
+    endpoints,
+    relays,
+    events,
+    provider: sender,
+    ttlDays: 30,
+    domains,
+    addresses,
+    emails,
+    deliveries,
+    scheduler: {
+      async scheduleRetry(input) {
+        scheduled.push(input);
+      },
+    },
+  });
+}
+
+function refusing(error: Error): MockMailProvider {
+  return {
+    send: async () => {
+      throw error;
+    },
+  } as unknown as MockMailProvider;
+}
 
 beforeEach(async () => {
   domains = new InMemoryDomainRepository();
@@ -51,15 +83,9 @@ beforeEach(async () => {
 
   outbound = new OutboundService(emails, addresses, events, threads, provider);
 
-  const forwarding = new ForwardingService(
-    endpoints,
-    relays,
-    events,
-    provider,
-    30,
-    domains,
-    addresses,
-  );
+  deliveries = new InMemoryDeliveryRepository();
+  scheduled = [];
+  const forwarding = forwardingWith(provider);
 
   const claimedRelayReplies = new Set<string>();
   const relay = new RelayService(
@@ -392,20 +418,7 @@ describe('personal forwarding', () => {
   });
 
   it('keeps the message even when forwarding fails outright', async () => {
-    const failing = new ForwardingService(
-      endpoints,
-      relays,
-      events,
-      {
-        ...provider,
-        send: async () => {
-          throw new Error('mailbox unreachable');
-        },
-      } as unknown as MockMailProvider,
-      30,
-      domains,
-      addresses,
-    );
+    const failing = forwardingWith(refusing(new Error('mailbox unreachable')));
 
     const service = new InboundService(
       emails,
@@ -425,6 +438,78 @@ describe('personal forwarding', () => {
     expect(events.rows.map((row) => row.type)).toContain(
       'personal_forward.failed',
     );
+  });
+});
+
+describe('a personal copy that did not go out', () => {
+  function inboundWith(forwarding?: ForwardingService) {
+    return new InboundService(
+      emails,
+      addresses,
+      events,
+      new DefaultThreadResolver(threads),
+      new InMemoryStorage(),
+      { storeRawMime: false },
+      { forwarding },
+    );
+  }
+
+  /** The received event lives on the email fake; a retry reads the event log. */
+  async function captureThenFail(error: Error) {
+    await inboundWith(forwardingWith(refusing(error))).capture(delivery());
+    events.rows.push(...emails.events);
+    return [...deliveries.rows.values()][0];
+  }
+
+  it('is scheduled again, and the retry delivers it once', async () => {
+    const row = await captureThenFail(new Error('provider timed out'));
+
+    expect(row).toMatchObject({ status: 'pending', attempt: 1, recipientId });
+    expect(scheduled).toMatchObject([{ deliveryId: row.id, attempt: 2 }]);
+
+    const healthy = forwardingWith(provider);
+    expect(await healthy.attempt(row.id)).toMatchObject({ ok: true });
+    expect(await healthy.attempt(row.id)).toMatchObject({ skipped: true });
+    expect(provider.sentMessages.map((message) => message.to)).toEqual([[PERSONAL]]);
+  });
+
+  it('is finished by a re-delivery when the first run died early', async () => {
+    // Captured, then the process ended before any forwarding ran.
+    await inboundWith().capture(delivery());
+    expect(provider.sentMessages).toHaveLength(0);
+
+    const again = await inbound.capture(delivery());
+    expect(again.status).toBe('duplicate');
+    expect(provider.sentMessages).toHaveLength(1);
+
+    await inbound.capture(delivery());
+    expect(provider.sentMessages).toHaveLength(1);
+  });
+
+  it('is not retried into an inbox that has since been disconnected', async () => {
+    const row = await captureThenFail(new Error('provider timed out'));
+
+    await endpoints.removeRecipient(recipientId);
+    await forwardingWith(provider).attempt(row.id);
+
+    expect(provider.sentMessages).toHaveLength(0);
+    expect(deliveries.rows.get(row.id)?.status).toBe('failed');
+  });
+
+  it('stops at once when only the operator can fix the cause', async () => {
+    const domain = await domains.findByName(DOMAIN);
+    await domains.setRelayDomain(domain!.id, false);
+
+    await inbound.capture(delivery());
+
+    expect([...deliveries.rows.values()][0].status).toBe('failed');
+    expect(scheduled).toEqual([]);
+  });
+
+  it('waits for the sending limit to reset rather than spending its attempts', async () => {
+    await captureThenFail(new RateLimitError(Date.now() + 60 * 60 * 1000));
+
+    expect(scheduled[0].delayMs).toBeGreaterThan(59 * 60 * 1000);
   });
 });
 

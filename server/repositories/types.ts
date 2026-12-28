@@ -120,9 +120,11 @@ export interface EndpointRepository {
 
   listRecipients(endpointId: string): Promise<EndpointEmailRecipient[]>;
   findRecipient(id: string): Promise<EndpointEmailRecipient | null>;
+  /** With a `limit`, refuses once the endpoint holds that many, atomically. */
   addRecipient(
     endpointId: string,
     email: string,
+    limit?: number,
   ): Promise<EndpointEmailRecipient>;
   /** Stores the hash of an outstanding challenge, never the token itself. */
   setRecipientChallenge(
@@ -273,6 +275,11 @@ export interface EmailRepository {
     /** Resolved by the thread resolver; the thread row is written here. */
     thread: InboundThreadTarget;
   }): Promise<InboundCaptureResult>;
+
+  /** The stored message a re-delivered fingerprint belongs to, and its event. */
+  findCaptured(
+    fingerprint: string,
+  ): Promise<{ email: Email; event: MailEvent } | null>;
 
   findById(id: string): Promise<Email | null>;
   findByMessageId(messageId: string): Promise<Email | null>;
@@ -500,7 +507,7 @@ export interface DeliveryRepository {
    */
   requeue(id: string): Promise<EndpointDelivery | null>;
   /** Both outcomes increment `attempt` in the same statement that sets status. */
-  markDelivered(id: string, responseCode: number): Promise<void>;
+  markDelivered(id: string, responseCode: number | null): Promise<void>;
   /**
    * A `nextAttemptAt` leaves the delivery `pending` and due then; `null` is the
    * final failure and sets `failed`.
@@ -511,6 +518,8 @@ export interface DeliveryRepository {
     error: string,
     nextAttemptAt: Date | null,
   ): Promise<void>;
+  /** Deliveries that gave up since a moment, by what they were going to. */
+  countFailedSince(since: Date): Promise<{ inboxes: number; webhooks: number }>;
   listForEvent(eventId: string): Promise<EndpointDelivery[]>;
   /** The delivery log, newest first. */
   listForEndpoint(
