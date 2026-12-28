@@ -116,7 +116,7 @@ export default function DocsPage() {
               title="Email"
               badge="verified"
               body="A personal inbox. Enable replies for its source domain on the Domains page. MailPiston sends a notification whose Reply-To uses that same domain and returns through the managed address."
-              detail="The destination must prove control first. Forwarding stays paused without a reply relay, and managed-domain destinations are refused to prevent loops."
+              detail="The destination must prove control first. Forwarding stays paused until replies are on for the domain. You can also enter one of your own MailPiston addresses, as long as it is connected to a real inbox."
             />
           </div>
 
@@ -130,30 +130,32 @@ export default function DocsPage() {
           </p>
           <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
             Personal-inbox forwarding runs only when its source domain is
-            verified and enabled for replies on the Domains page. A destination on one of this workspace&apos;s managed
-            domains is refused because it would feed MailPiston&apos;s own output
-            back into ingress.
+            verified and enabled for replies on the Domains page. If the
+            destination is another of your MailPiston addresses, MailPiston
+            follows it to the real inbox connected there and delivers straight
+            to that inbox, so mail never circles back. An address with no real
+            inbox behind it is refused, because the mail would stop there.
           </p>
         </Section>
 
         <Section
           id="addresses"
           icon="addresses"
-          title="Addresses come in two kinds"
-          summary="The difference decides whether you can send, and it is not cosmetic."
+          title="Addresses, and what a catch-all does"
+          summary="Every address you create receives and sends. A catch-all only affects receiving."
         >
           <div className="grid gap-3 sm:grid-cols-2">
             <DefinitionCard
-              title="Concrete alias"
-              badge="can send"
-              body="Has its own alias at the provider pointing at this deployment. Required for sending: the provider will not authorise a From: header for an address that exists only behind a catch-all."
-              detail="One of these is what a send's from has to name."
+              title="Address"
+              badge="receives and sends"
+              body="A name you created, such as support@. Inbound mail to it is kept and passed to the apps and inboxes you connect. Outbound mail can be sent from it."
+              detail="The provider needs an alias before it authorises a From: header. If an address does not have one yet, MailPiston creates it on the first send."
             />
             <DefinitionCard
-              title="Local route"
-              badge="inbound only"
-              body="No provider alias of its own — it arrives because the domain's catch-all sends everything here, and MailPiston resolves the local part itself."
-              detail="Only works on a domain that has a catch-all. Creating one without is refused rather than silently made, because it would never receive anything."
+              title="Catch-all"
+              badge="receiving only"
+              body="Set per domain. Mail sent to any name on the domain reaches MailPiston, including names you never created."
+              detail="Only mail to addresses you created is kept. The rest is recorded in Logs as email.rejected and dropped. It never limits or allows sending."
             />
           </div>
         </Section>
@@ -409,7 +411,7 @@ const DOC_GROUPS: ReadonlyArray<{
       {
         id: 'addresses',
         label: 'Addresses',
-        blurb: 'Concrete aliases and local routes — which one the provider knows about, and why it matters.',
+        blurb: 'What an address does, and what a catch-all does and does not do.',
       },
       {
         id: 'endpoints',

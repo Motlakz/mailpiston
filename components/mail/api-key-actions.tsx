@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfirmDialog, useConfirm } from '@/components/ui/confirm-dialog';
 import { Input } from '@/components/ui/input';
+import { RenameDialog } from '@/components/ui/rename-dialog';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import { StatusBadge } from '@/components/ui/status-badge';
 import {
   Table,
@@ -27,7 +29,15 @@ export interface ApiKeyRow {
   expiresAt: string | null;
   revokedAt: string | null;
   createdAt: string;
+  state: 'active' | 'expired' | 'revoked';
 }
+
+const EXPIRY_OPTIONS = [
+  { value: 'never', label: 'Never expires' },
+  { value: '30', label: 'Expires in 30 days' },
+  { value: '90', label: 'Expires in 90 days' },
+  { value: '365', label: 'Expires in 1 year' },
+];
 
 /**
  * Keys for the public `/v1` API.
@@ -40,6 +50,8 @@ export interface ApiKeyRow {
 export function ApiKeyManager({ keys }: { keys: ApiKeyRow[] }) {
   const router = useRouter();
   const [name, setName] = useState('');
+  const [expiry, setExpiry] = useState('never');
+  const [renaming, setRenaming] = useState<ApiKeyRow | null>(null);
   const [created, setCreated] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -52,7 +64,13 @@ export function ApiKeyManager({ keys }: { keys: ApiKeyRow[] }) {
     try {
       const key = await apiRequest<{ key: string }>('/api/v1/api-keys', {
         method: 'POST',
-        body: JSON.stringify({ name, expiresAt: null }),
+        body: JSON.stringify({
+          name,
+          expiresAt:
+            expiry === 'never'
+              ? null
+              : new Date(Date.now() + Number(expiry) * 86_400_000).toISOString(),
+        }),
       });
 
       setName('');
@@ -61,6 +79,14 @@ export function ApiKeyManager({ keys }: { keys: ApiKeyRow[] }) {
     } catch (caught) {
       setError(messageFor(caught));
     }
+  }
+
+  async function rename(id: string, next: string) {
+    await apiRequest(`/api/v1/api-keys/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name: next }),
+    });
+    startTransition(() => router.refresh());
   }
 
   async function revoke(id: string) {
@@ -94,6 +120,13 @@ export function ApiKeyManager({ keys }: { keys: ApiKeyRow[] }) {
           aria-label="Key name"
           required
           className="w-56"
+        />
+        <SearchableSelect
+          label="Expiry"
+          options={EXPIRY_OPTIONS}
+          value={expiry}
+          onValueChange={setExpiry}
+          className="min-w-44"
         />
         <Button type="submit" disabled={pending}>
           <Icon name="add" size={13} />
@@ -140,6 +173,7 @@ export function ApiKeyManager({ keys }: { keys: ApiKeyRow[] }) {
                 <TableHead className="h-10 px-4">Key</TableHead>
                 <TableHead className="h-10 px-4">Created</TableHead>
                 <TableHead className="h-10 px-4">Last used</TableHead>
+                <TableHead className="h-10 px-4">Expires</TableHead>
                 <TableHead className="h-10 px-4 text-right">State</TableHead>
               </TableRow>
             </TableHeader>
@@ -160,7 +194,23 @@ export function ApiKeyManager({ keys }: { keys: ApiKeyRow[] }) {
                       ? new Date(key.lastUsedAt).toLocaleString()
                       : 'never'}
                   </TableCell>
+                  <TableCell className="px-4 py-3.5 text-muted-foreground tabular-nums">
+                    {key.state === 'expired' ? (
+                      <StatusBadge status="disabled" label="expired" />
+                    ) : key.expiresAt ? (
+                      new Date(key.expiresAt).toLocaleDateString()
+                    ) : (
+                      'never'
+                    )}
+                  </TableCell>
                   <TableCell className="px-4 py-3.5 text-right">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setRenaming(key)}
+                    >
+                      Rename
+                    </Button>
                     {key.revokedAt ? (
                       <span className="inline-flex items-center gap-2">
                         <StatusBadge status="disabled" label="revoked" />
@@ -211,6 +261,15 @@ export function ApiKeyManager({ keys }: { keys: ApiKeyRow[] }) {
       )}
 
       <ConfirmDialog {...confirmProps} />
+      {renaming ? (
+        <RenameDialog
+          open
+          onOpenChange={(open) => (open ? null : setRenaming(null))}
+          title="Rename key"
+          name={renaming.name}
+          onRename={(next) => rename(renaming.id, next)}
+        />
+      ) : null}
     </div>
   );
 }

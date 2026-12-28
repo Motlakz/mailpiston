@@ -59,7 +59,8 @@ export async function ReadingPane({
       <header className="reading-pane__head">
         <div className="reading-pane__toolbar">
           <span className="reading-pane__crumbs">
-            {outbound ? 'Sent' : 'Received'}
+            {outbound ? 'Outbound · sent from ' : 'Inbound · received at '}
+            {deliveredAddress?.email ?? 'a deleted address'}
           </span>
 
           <div className="reading-pane__tools">
@@ -91,9 +92,6 @@ export async function ReadingPane({
           </span>
           <span>
             <strong>{email.from}</strong>
-            {!outbound ? (
-              <small>delivered to {deliveredAddress?.email ?? 'unknown address'}</small>
-            ) : null}
             <small>
               to {email.to.join(', ') || '—'}
               {email.cc.length > 0 ? ` · cc ${email.cc.join(', ')}` : null}

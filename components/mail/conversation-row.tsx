@@ -82,7 +82,10 @@ export function ConversationRow({
         className="conversation-row__body"
       >
         <span className="conversation-row__top">
-          <strong title={addressOf(counterparty)}>{displayNameOf(counterparty)}</strong>
+          <strong title={addressOf(counterparty)}>
+            {outbound ? 'To ' : ''}
+            {displayNameOf(counterparty)}
+          </strong>
           <time
             dateTime={when.toISOString()}
             title={`${when.toISOString().replace('T', ' ').slice(0, 19)} UTC`}
@@ -100,13 +103,11 @@ export function ConversationRow({
         ) : null}
 
         <span className="conversation-row__meta">
-          {outbound ? (
-            <span className="conversation-row__tag">Sent</span>
-          ) : (
-            <span className="conversation-row__tag">
-              {email.addressEmail ?? 'Received'}
-            </span>
-          )}
+          <span className="conversation-row__tag" data-direction={email.direction}>
+            <Icon name={email.direction} size={10} />
+            {outbound ? 'Outbound from ' : 'Inbound to '}
+            {email.addressEmail ?? (outbound ? addressOf(email.from) : 'a deleted address')}
+          </span>
 
           {flagged ? (
             <StatusBadge

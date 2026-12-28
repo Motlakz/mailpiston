@@ -3,6 +3,7 @@ import { Suspense } from 'react';
 import Link from 'next/link';
 
 import { Icon } from '@/components/icon';
+import { ListSearch } from '@/components/layout/list-search';
 import { PageHeader } from '@/components/layout/page-shell';
 import { ComposeForm } from '@/components/mail/compose';
 import { ConversationList } from '@/components/mail/conversation-list';
@@ -13,6 +14,7 @@ import {
 } from './reading-pane';
 import { EmptyBinButton } from '@/components/mail/message-actions';
 import { QuotaBar } from '@/components/mail/quota-bar';
+import { singleParam } from '@/lib/list-params';
 import { AUTO_BLOCK_AFTER_DAYS, type EmailStatus } from '@/server/core/types';
 import { withAutoBlock } from '@/server/mail/filtering/sender-policy-service';
 import { getOutboundQuota } from '@/server/mail/emails/quota';
@@ -100,17 +102,27 @@ export default async function MailPage({
       : (raw && ALIASES[raw]) || 'inbox';
   const selectedId = Array.isArray(params.id) ? params.id[0] : params.id;
 
-  /** Selection is a query parameter, so it survives a filter change and a refresh. */
-  const hrefFor = (id?: string) => {
+  const search = singleParam(params.q);
+  const addressId = singleParam(params.addressId);
+  const narrowed = Boolean(search || addressId);
+
+  /** Search and address carry across the views, so a view never widens a search. */
+  const hrefFor = (show: FilterKey) => {
     const query = new URLSearchParams();
-    if (active !== 'inbox') query.set('show', active);
-    if (id) query.set('id', id);
+    if (show !== 'inbox') query.set('show', show);
+    if (search) query.set('q', search);
+    if (addressId) query.set('addressId', addressId);
     const suffix = query.toString();
     return suffix ? `/mail?${suffix}` : '/mail';
   };
 
   const [page, addresses, quota, flagged, lists] = await Promise.all([
-    repositories.emails.list({ ...FILTERS[active].query, limit: PAGE_SIZE }),
+    repositories.emails.list({
+      ...FILTERS[active].query,
+      query: search,
+      addressId,
+      limit: PAGE_SIZE,
+    }),
     repositories.addresses.list(),
     getOutboundQuota(),
     repositories.emails.countFlagged(),
@@ -123,7 +135,7 @@ export default async function MailPage({
   };
 
   const sendable = addresses
-    .filter((address) => address.canSend && address.enabled && address.providerAliasId)
+    .filter((address) => address.enabled)
     .map((address) => ({ id: address.id, email: address.email }));
 
   // Only where it is the question being asked. On the received view it is noise.
@@ -133,15 +145,29 @@ export default async function MailPage({
     <>
       <PageHeader
         title="Mail"
-        description="Everything a managed address received or sent, newest first."
+        description="Inbound is mail your addresses received. Outbound is mail sent from them, by you or by your apps."
         actions={
           active === 'bin' ? (
-            <EmptyBinButton count={page.items.length} />
+            // Emptying ignores the search, so it is not offered beside one:
+            // the count would describe less than what gets deleted.
+            narrowed ? null : <EmptyBinButton count={page.items.length} />
           ) : (
             <ComposeForm addresses={sendable} />
           )
         }
-
+        toolbar={
+          <ListSearch
+            placeholder="Search people, subjects, and message text"
+            filters={[
+              {
+                param: 'addressId',
+                label: 'Your address',
+                all: 'All your addresses',
+                options: addresses.map(({ id, email }) => ({ value: id, label: email })),
+              },
+            ]}
+          />
+        }
       />
 
       {showQuota ? <QuotaBar quota={quota} /> : null}
@@ -196,7 +222,7 @@ export default async function MailPage({
                 {(Object.keys(FILTERS) as FilterKey[]).map((key) => (
                   <Link
                     key={key}
-                    href={key === 'inbox' ? '/mail' : `/mail?show=${key}`}
+                    href={hrefFor(key)}
                     aria-current={key === active ? 'page' : undefined}
                     data-active={key === active ? '' : undefined}
                   >
@@ -216,8 +242,12 @@ export default async function MailPage({
                     <Icon name={EMPTY_ICON[active]} size={18} />
                   </span>
                   <div>
-                    <p>{emptyTitle(active)}</p>
-                    <small>{emptyDescription(active)}</small>
+                    <p>{narrowed ? 'Nothing matches' : emptyTitle(active)}</p>
+                    <small>
+                      {narrowed
+                        ? `No message in ${FILTERS[active].label} matches. Try All, or clear the search.`
+                        : emptyDescription(active)}
+                    </small>
                   </div>
                 </div>
               ) : (
@@ -228,6 +258,8 @@ export default async function MailPage({
                   initialItems={items}
                   initialCursor={page.nextCursor}
                   show={active}
+                  search={search}
+                  addressId={addressId}
                   selectedId={selectedId}
                 />
               )}
@@ -238,7 +270,7 @@ export default async function MailPage({
         <div className="mail-read-col">
           {/* A back affordance only where the panes are stacked. */}
           {selectedId ? (
-            <Link href={hrefFor()} className="mail-read-back">
+            <Link href={hrefFor(active)} className="mail-read-back">
               <Icon name="arrowLeft" size={13} />
               {FILTERS[active].label}
             </Link>
@@ -289,7 +321,7 @@ function emptyDescription(filter: FilterKey): string {
     case 'review':
       return 'Mail the filter was unsure about appears here. Trust or block each sender, and the ones you leave are refused after a few days.';
     case 'sent':
-      return 'Compose a message from a send-capable address, or reply to something you have received.';
+      return 'Compose a message from one of your addresses, or reply to something you have received.';
     case 'bounced':
       return 'A send the far end refused would appear here, with the provider’s reason on the message.';
     case 'spam':

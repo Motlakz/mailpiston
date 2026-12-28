@@ -62,7 +62,7 @@ export function DomainMenu({
                 ask({
                   title: `Remove the catch-all on ${name}?`,
                   description:
-                    'Mail to any local part without its own address will stop reaching MailPiston. Addresses that have their own alias keep working.',
+                    'Mail to names you never created stops reaching MailPiston. Addresses set up for sending keep receiving. An address that has never sent may stop receiving, because it relies on the catch-all.',
                   confirmLabel: 'Remove catch-all',
                   destructive: true,
                   onConfirm: () =>
@@ -81,7 +81,7 @@ export function DomainMenu({
                   // The cost is real and not obvious, so it is stated before
                   // the button rather than discovered afterwards.
                   description:
-                    'Every local part on this domain starts arriving here, including ones that do not exist. Mail for an unknown address is recorded and dropped, never bounced.',
+                    'Mail sent to any name on this domain reaches MailPiston, even names you never created. Only mail to addresses you created is kept. The rest is logged as rejected and dropped, never bounced.',
                   confirmLabel: 'Add catch-all',
                   onConfirm: () =>
                     call(`/api/v1/domains/${domainId}/catch-all`, 'POST'),

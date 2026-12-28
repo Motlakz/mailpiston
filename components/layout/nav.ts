@@ -1,8 +1,10 @@
 import type { IconName } from '@/components/icon';
 
 /**
- * The nine navigation items from execution plan §20, in that order, with
+ * The navigation items from execution plan §20, in that order, with
  * `/overview` standing in for "Overview" because `/` is the marketing page.
+ * Connections is the one addition: it reads domains, addresses and endpoints
+ * together, which none of their own pages does.
  *
  * §20 is explicit about what does not belong here: no billing, plans,
  * organisations, seats, campaigns, CRM, or permissions. This is a focused
@@ -23,6 +25,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/threads', label: 'Threads', icon: 'threads', group: 'mail' },
   { href: '/logs', label: 'Logs', icon: 'logs', group: 'mail' },
 
+  { href: '/connections', label: 'Connections', icon: 'connections', group: 'config' },
   { href: '/domains', label: 'Domains', icon: 'domains', group: 'config' },
   { href: '/addresses', label: 'Addresses', icon: 'addresses', group: 'config' },
   { href: '/endpoints', label: 'Endpoints', icon: 'endpoints', group: 'config' },

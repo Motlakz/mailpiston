@@ -316,7 +316,9 @@
 .mail-list-title span { color: var(--muted-foreground); font-size: .68rem; }
 /* Underlined text, not pills: the filter row in the mock is quiet enough that
    the conversation rows stay the loudest thing in the column. */
-.mail-list-filters { display: flex; flex-wrap: wrap; gap: .1rem .95rem; }
+.mail-list-filters { display: flex; gap: .7rem; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+.mail-list-filters::-webkit-scrollbar { display: none; }
+.mail-list-filters a { flex: 0 0 auto; }
 .mail-list-filters a {
   border-bottom: 2px solid transparent;
   color: var(--muted-foreground);
@@ -407,8 +409,15 @@
   overflow: hidden;
 }
 .conversation-row__meta { align-items: center; display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .3rem; }
-.conversation-row__tag {
+.conversation-row__tag[data-direction] svg { display: inline; margin-right: .25rem; vertical-align: -.1em; }
+.conversation-row__tag[data-direction='outbound'] {
+  background: color-mix(in srgb, var(--blue) 30%, transparent);
+  color: var(--foreground);
+}
+.conversation-row__tag:not([data-direction='outbound']) {
   background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.conversation-row__tag {
   border-radius: .3rem;
   color: var(--muted-foreground);
   font-size: .6rem;

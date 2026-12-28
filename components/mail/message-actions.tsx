@@ -262,6 +262,43 @@ export function MessageActions({
  * rows and "Empty bin" on one showing four thousand are very different
  * decisions and should not read identically.
  */
+export function BinThreadButton({
+  threadId,
+  count,
+}: {
+  threadId: string;
+  count: number;
+}) {
+  const router = useRouter();
+  const { confirmProps, ask } = useConfirm();
+
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() =>
+          ask({
+            title: 'Move this conversation to the bin?',
+            description: `${count === 1 ? 'The message moves' : `All ${count} messages move`} to the bin, where you can restore them one by one.`,
+            confirmLabel: 'Move to bin',
+            destructive: true,
+            onConfirm: async () => {
+              await apiRequest(`/api/v1/threads/${threadId}`, { method: 'DELETE' });
+              router.push('/threads');
+              router.refresh();
+            },
+          })
+        }
+      >
+        <Icon name="delete" size={13} />
+        Bin conversation
+      </Button>
+      <ConfirmDialog {...confirmProps} />
+    </>
+  );
+}
+
 export function EmptyBinButton({ count }: { count: number }) {
   const router = useRouter();
   const { confirmProps, ask } = useConfirm();

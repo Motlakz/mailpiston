@@ -40,6 +40,7 @@ export const config = {
     '/sent/:path*',
     '/threads/:path*',
     '/logs/:path*',
+    '/connections/:path*',
     '/domains/:path*',
     '/addresses/:path*',
     '/endpoints/:path*',

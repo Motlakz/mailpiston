@@ -117,9 +117,9 @@ await mailpiston.send({ from: 'support@yourdomain.com', /* … */ });
 // MailpistonApiError: support@yourdomain.com is not one of your addresses…
 ```
 
-The Addresses page shows which are sendable — anything marked
-*Concrete alias · can send*. An inbound-only address has no alias to authorise
-a `From:`, and is refused with that reason.
+Any enabled address on the Addresses page can send. If the mail provider does
+not have it set up for sending yet, MailPiston does that on the first send, so
+that one message takes a little longer.
 
 ## The payload is a contract
 

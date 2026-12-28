@@ -38,7 +38,7 @@ export function ComposeForm({ addresses }: { addresses: SendableAddress[] }) {
   if (addresses.length === 0) {
     return (
       <p className="max-w-xs text-right text-xs text-muted-foreground">
-        No send-capable address yet — create one with sending enabled.
+        Create an address first. You send from the addresses you own.
       </p>
     );
   }

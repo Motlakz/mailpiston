@@ -1,4 +1,7 @@
+import Link from 'next/link';
+
 import { Icon } from '@/components/icon';
+import { ListSearch } from '@/components/layout/list-search';
 import { EmptyState, PageHeader } from '@/components/layout/page-shell';
 import {
   numberedPageLinks,
@@ -31,6 +34,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Accordion } from '@/components/ui/accordion';
+import { matchesQuery, singleParam } from '@/lib/list-params';
 import type { Domain, DomainDnsRecord } from '@/server/core/types';
 import { listDomainsWithWebhookKeys } from '@/server/mail/domains/webhook-keys';
 import { repositoriesFor } from '@/server/repositories';
@@ -98,9 +103,16 @@ export default async function DomainsPage({
   const domainNames = Object.fromEntries(
     domains.map((domain) => [domain.id, domain.name]),
   );
-  const totalPages = Math.max(1, Math.ceil(domains.length / PAGE_SIZE));
+  const query = singleParam(params.q);
+  const status = singleParam(params.status);
+  const matching = domains.filter(
+    (domain) =>
+      (!status || (status === 'verified') === (domain.status === 'verified')) &&
+      matchesQuery(query, domain.name),
+  );
+  const totalPages = Math.max(1, Math.ceil(matching.length / PAGE_SIZE));
   const currentPage = Math.min(pageNumber(params.page), totalPages);
-  const visibleDomains = domains.slice(
+  const visibleDomains = matching.slice(
     (currentPage - 1) * PAGE_SIZE,
     currentPage * PAGE_SIZE,
   );
@@ -116,7 +128,25 @@ export default async function DomainsPage({
       <PageHeader
         title="Domains"
         description="Add or import a domain, publish the records it shows you, then verify. Existing Forward Email domains are imported automatically."
-        toolbar={<AddDomainForm />}
+        toolbar={
+          <>
+            <AddDomainForm />
+            <ListSearch
+              placeholder="Search domains"
+              filters={[
+                {
+                  param: 'status',
+                  label: 'DNS status',
+                  all: 'Any DNS status',
+                  options: [
+                    { value: 'verified', label: 'Verified' },
+                    { value: 'unverified', label: 'Not verified' },
+                  ],
+                },
+              ]}
+            />
+          </>
+        }
       />
 
       {/* Detected, never repaired on its own. The buttons inside are the only
@@ -136,6 +166,12 @@ export default async function DomainsPage({
           icon="domains"
           title="No domains yet"
           description="Add a throwaway domain first. Do not point a domain you care about at MailPiston until the pipeline has run end to end."
+        />
+      ) : matching.length === 0 ? (
+        <EmptyState
+          icon="domains"
+          title="Nothing matches"
+          description="Try another search, or clear the filters."
         />
       ) : (
         <div className="flex flex-col gap-5">
@@ -184,15 +220,21 @@ function DomainCard({
           </CardTitle>
           <StatusBadge status={domain.status} />
           {domain.catchAllAliasId ? (
-            <StatusBadge status="catch-all" tone="info" label="catch-all" />
+            <StatusBadge status="catch-all" tone="info" label="Catch-all on" />
           ) : null}
           {domain.relayEnabled ? (
-            <StatusBadge status="verified" tone="info" label="reply relay" />
+            <StatusBadge status="verified" tone="info" label="Replies on" />
           ) : null}
           <VerificationIssues issues={domain.verificationErrors} />
         </div>
 
         <div className="flex items-center gap-1.5">
+          <Link
+            href={`/connections?q=${domain.name}`}
+            className="px-2 text-xs text-muted-foreground hover:text-foreground hover:underline"
+          >
+            See connections
+          </Link>
           <VerifyDomainButton domainId={domain.id} />
           <DomainMenu
             domainId={domain.id}
@@ -202,14 +244,25 @@ function DomainCard({
         </div>
       </CardHeader>
 
+      <CardContent className="border-b px-5 py-3.5">
+        <p className="text-xs font-medium">
+          Catch-all: {domain.catchAllAliasId ? 'on' : 'off'}
+        </p>
+        <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-muted-foreground">
+          {domain.catchAllAliasId
+            ? `Mail sent to any name at ${domain.name} reaches MailPiston, even names you never created. Only mail to addresses you created is kept. The rest is logged as rejected and dropped. This is about receiving only and never limits what you can send.`
+            : `Only addresses you have created can receive mail. Anything sent to another name at ${domain.name} never reaches MailPiston. Turn it on from the menu above to see those attempts in Logs.`}
+        </p>
+      </CardContent>
+
       <CardContent className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5">
         <div className="min-w-0">
-          <p className="text-xs font-medium">Personal-inbox reply route</p>
+          <p className="text-xs font-medium">Replies from your own inbox</p>
           <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
             {domain.relayEnabled
-              ? `Forwarded mail from this domain uses reply+token@${domain.name}. Existing tokens remain valid if you pause new forwarding.`
+              ? `Mail for ${domain.name} can go to an inbox you read, and your reply is sent back out from the ${domain.name} address. Pausing stops new forwarding; replies to mail you already have still work.`
               : domain.status === 'verified'
-                ? 'Enable secure replies for addresses on this domain. MailPiston will point its catch-all at this ingress.'
+                ? 'Turn this on to send mail for this domain to an inbox you read, and reply from there. It also turns on the catch-all, which the reply addresses need.'
                 : 'Verify this domain before using it for personal-inbox replies.'}
           </p>
         </div>
@@ -248,7 +301,17 @@ function DomainCard({
       </CardContent>
 
       <CardContent className="px-5 py-4">
-        <DnsRecords records={domain.dnsRecords} />
+        <Accordion
+          title={dnsTitle(domain.dnsRecords)}
+          defaultOpen={
+            domain.status !== 'verified' ||
+            domain.dnsRecords.some((record) => !record.present)
+          }
+        >
+          <div className="pt-4">
+            <DnsRecords records={domain.dnsRecords} />
+          </div>
+        </Accordion>
 
         {domain.lastVerifiedAt ? (
           <>
@@ -311,6 +374,14 @@ function DnsRecords({ records }: { records: DomainDnsRecord[] }) {
       />
     </div>
   );
+}
+
+function dnsTitle(records: DomainDnsRecord[]): string {
+  const missing = records.filter((record) => !record.present).length;
+  if (records.length === 0) return 'DNS records';
+  return missing === 0
+    ? `DNS records: all ${records.length} published`
+    : `DNS records: ${missing} of ${records.length} missing`;
 }
 
 const RECEIVING = new Set<DomainDnsRecord['purpose']>([

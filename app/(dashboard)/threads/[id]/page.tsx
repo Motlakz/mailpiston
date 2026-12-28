@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { Icon } from '@/components/icon';
 import { PageHeader } from '@/components/layout/page-shell';
 import { EmailBody } from '@/components/mail/email-body';
+import { BinThreadButton } from '@/components/mail/message-actions';
 import { repositoriesFor } from '@/server/repositories';
 import { requireOperatorPage } from '@/server/core/auth';
 
@@ -36,6 +37,10 @@ export default async function ThreadPage({
         title={thread.subject || '(no subject)'}
         description={`${messages.length} message${messages.length === 1 ? '' : 's'}`}
         actions={
+          <>
+          {messages.length > 0 ? (
+            <BinThreadButton threadId={thread.id} count={messages.length} />
+          ) : null}
           <Link
             href="/threads"
             className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted/40"
@@ -43,6 +48,7 @@ export default async function ThreadPage({
             <Icon name="arrowLeft" size={14} />
             Threads
           </Link>
+          </>
         }
       />
 
@@ -54,13 +60,14 @@ export default async function ThreadPage({
           >
             <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border px-4 py-2.5">
               <span
-                className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${
                   message.direction === 'inbound'
                     ? 'border-border text-muted-foreground'
                     : 'border-success/40 text-success'
                 }`}
               >
-                {message.direction}
+                <Icon name={message.direction} size={11} />
+                {message.direction === 'inbound' ? 'Inbound' : 'Outbound'}
               </span>
               <span className="text-sm font-medium">{message.from}</span>
               <span className="text-xs text-muted-foreground">

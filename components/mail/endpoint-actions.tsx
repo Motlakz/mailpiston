@@ -434,7 +434,7 @@ function VerifyRecipient({
   if (addresses.length === 0) {
     return (
       <span className="text-xs text-muted-foreground">
-        needs a send-capable address to verify from
+        Create an address first, so the code has somewhere to come from
       </span>
     );
   }
@@ -841,6 +841,10 @@ export function AddressEndpointBindings({
   const [pending, startTransition] = useTransition();
   const unbound = endpoints.filter((endpoint) => !bound.includes(endpoint.id));
   const selectedId = keepWithin(endpointId, unbound);
+  const names = endpoints
+    .filter((endpoint) => bound.includes(endpoint.id))
+    .map((endpoint) => (endpoint.enabled ? endpoint.name : `${endpoint.name} (off)`))
+    .join(', ');
 
   async function bind() {
     if (!selectedId) return;
@@ -870,18 +874,28 @@ export function AddressEndpointBindings({
 
   return (
     <>
-      <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>
-        {bound.length === 0 ? 'Add route' : `${bound.length} route${bound.length === 1 ? '' : 's'}`}
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={() => setOpen(true)}
+        title={names || undefined}
+        className="-ml-2 max-w-64 justify-start"
+      >
+        {names ? (
+          <span className="truncate">{names}</span>
+        ) : (
+          <span className="text-muted-foreground">MailPiston only. Connect…</span>
+        )}
       </Button>
       <Dialog
         open={open}
         onOpenChange={setOpen}
-        title="Address destinations"
-        description="Choose where mail captured for this address is delivered."
+        title="Where this mail goes"
+        description="Choose the apps and inboxes that receive mail sent to this address."
       >
         <div className="flex flex-col gap-3">
           {bound.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No endpoint is bound yet.</p>
+            <p className="text-xs text-muted-foreground">Not connected yet. Mail stays in MailPiston.</p>
           ) : (
             <div className="flex flex-col gap-2">
               {bound.map((id) => {
@@ -890,10 +904,12 @@ export function AddressEndpointBindings({
                   <div key={id} className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
                     <span className="min-w-0">
                       <strong className="block truncate text-sm">{endpoint?.name ?? id}</strong>
-                      <small className="text-muted-foreground">{endpoint?.type ?? 'endpoint'}</small>
+                      <small className="text-muted-foreground">
+                        {endpoint?.type === 'webhook' ? 'App webhook' : 'Inbox'}
+                      </small>
                     </span>
                     <Button variant="ghost" size="sm" disabled={pending} onClick={() => unbind(id)}>
-                      Unbind
+                      Disconnect
                     </Button>
                   </div>
                 );
@@ -904,16 +920,16 @@ export function AddressEndpointBindings({
           {unbound.length > 0 ? (
             <div className="flex items-center gap-2 border-t border-border pt-3">
               <SearchableSelect
-                options={unbound.map((endpoint) => ({ value: endpoint.id, label: `${endpoint.name} · ${endpoint.type}` }))}
+                options={unbound.map((endpoint) => ({ value: endpoint.id, label: `${endpoint.name} · ${endpoint.type === 'webhook' ? 'App webhook' : 'Inbox'}` }))}
                 value={selectedId}
                 onValueChange={(value) => setEndpointId(String(value))}
-                label="Endpoint to bind"
+                label="App or inbox to connect"
                 className="min-w-52 flex-1"
               />
-              <Button disabled={pending || !selectedId} onClick={bind}>Bind</Button>
+              <Button disabled={pending || !selectedId} onClick={bind}>Connect</Button>
             </div>
           ) : (
-            <p className="text-xs text-muted-foreground">Every endpoint is already bound.</p>
+            <p className="text-xs text-muted-foreground">Every app and inbox is already connected.</p>
           )}
 
           {error ? <p className="text-xs text-destructive">{error}</p> : null}
