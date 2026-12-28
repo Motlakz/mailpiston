@@ -34,6 +34,10 @@ describe('isPrivateAddress', () => {
     ['fd00::1', 'unique local'],
     ['fe80::1', 'link-local'],
     ['ff02::1', 'multicast'],
+    ['fec0::1', 'site-local'],
+    ['2002:7f00:1::', 'loopback inside 6to4'],
+    ['2001:0:4136:e378::1', 'Teredo'],
+    ['64:ff9b:1::a00:1', 'local-use NAT64'],
   ])('rejects %s (%s)', (address) => {
     expect(isPrivateAddress(address)).toBe(true);
   });

@@ -1,0 +1,43 @@
+name: After deploy
+
+# Vercel reports each deployment to GitHub. When production goes live, ask it
+# whether it can reach the database and whether the schema matches the code:
+# deploying and migrating are separate steps, and a deployment that is ahead of
+# its database half-works without saying so.
+on:
+  deployment_status:
+
+permissions: {}
+
+jobs:
+  health:
+    name: Production is healthy
+    if: >-
+      github.event.deployment_status.state == 'success' &&
+      github.event.deployment.environment == 'Production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check /api/v1/health
+        env:
+          # The public address. Deployment URLs can sit behind Vercel's own login.
+          URL: ${{ vars.PRODUCTION_URL }}
+        run: |
+          if [ -z "$URL" ]; then
+            echo "::warning::Set the PRODUCTION_URL repository variable to check production after each deploy."
+            exit 0
+          fi
+          for attempt in 1 2 3 4 5; do
+            body=$(curl -sS --max-time 20 "${URL%/}/api/v1/health" || true)
+            echo "$body"
+            if jq -e '.status == "ok" and .schema == "ok"' <<<"$body" >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 15
+          done
+          if jq -e '.schema == "behind"' <<<"$body" >/dev/null 2>&1; then
+            echo "::error::The database is behind this deployment. Run: bun run db:migrate"
+          else
+            echo "::error::Production did not report healthy."
+          fi
+          exit 1

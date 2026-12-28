@@ -6,5 +6,8 @@ export const DELETE = withApi(
     await servicesFor(tenantId).endpoints().removeRecipient(params.recipientId);
     return new Response(null, { status: 204 });
   },
-  { endpoint: '/v1/endpoints' },
+  {
+    endpoint: '/v1/endpoints',
+    audit: { action: 'endpoint.recipient.remove', resourceType: 'endpoint' },
+  },
 );

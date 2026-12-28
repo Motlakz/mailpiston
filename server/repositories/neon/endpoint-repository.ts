@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, sql } from 'drizzle-orm';
 
 import { ConflictError, NotFoundError } from '@/server/core/errors';
 import { newId } from '@/server/core/ids';
@@ -12,6 +12,8 @@ import type {
 import { db } from '@/server/db/client';
 import {
   addressEndpoints,
+  addresses,
+  endpointDeliveries,
   endpointEmailRecipients,
   endpointWebhookConfigs,
   endpoints,
@@ -26,11 +28,20 @@ type RecipientRow = typeof endpointEmailRecipients.$inferSelect;
 export class NeonEndpointRepository implements EndpointRepository {
   /**
    * Scoped to one tenant. Child tables — webhook configs, recipients, the
-   * address binding — carry no tenant column of their own; each is reached
-   * through an endpoint or address id this instance has already filtered, so
-   * the guarantee holds one level down without denormalising further.
+   * address binding — carry no tenant column of their own, so every statement
+   * on one filters through `ownEndpoints()`. Relying on callers to have
+   * checked the parent first is not enough: a recipient id taken from a URL
+   * reaches these methods with no endpoint lookup in between.
    */
   constructor(private readonly tenantId: string) {}
+
+  /** The ids of this tenant's endpoints, as a subquery. */
+  private ownEndpoints() {
+    return db
+      .select({ id: endpoints.id })
+      .from(endpoints)
+      .where(eq(endpoints.tenantId, this.tenantId));
+  }
 
   async create(data: {
     name: string;
@@ -78,13 +89,25 @@ export class NeonEndpointRepository implements EndpointRepository {
     return toEndpoint(row);
   }
 
+  /** The delivery log goes first; see `removeRecipient` for why. */
   async delete(id: string): Promise<void> {
-    const deleted = await db
-      .delete(endpoints)
-      .where(and(eq(endpoints.tenantId, this.tenantId), eq(endpoints.id, id)))
-      .returning({ id: endpoints.id });
+    await db.transaction(async (tx) => {
+      await tx
+        .delete(endpointDeliveries)
+        .where(
+          and(
+            eq(endpointDeliveries.tenantId, this.tenantId),
+            eq(endpointDeliveries.endpointId, id),
+          ),
+        );
 
-    if (deleted.length === 0) throw new NotFoundError(`Endpoint ${id} not found`);
+      const deleted = await tx
+        .delete(endpoints)
+        .where(and(eq(endpoints.tenantId, this.tenantId), eq(endpoints.id, id)))
+        .returning({ id: endpoints.id });
+
+      if (deleted.length === 0) throw new NotFoundError(`Endpoint ${id} not found`);
+    });
   }
 
   /**
@@ -121,6 +144,20 @@ export class NeonEndpointRepository implements EndpointRepository {
   }
 
   async bindToAddress(addressId: string, endpointId: string): Promise<void> {
+    const [owned] = await db
+      .select({ id: endpoints.id })
+      .from(endpoints)
+      .innerJoin(addresses, eq(addresses.tenantId, endpoints.tenantId))
+      .where(
+        and(
+          eq(endpoints.tenantId, this.tenantId),
+          eq(endpoints.id, endpointId),
+          eq(addresses.id, addressId),
+        ),
+      )
+      .limit(1);
+    if (!owned) throw new NotFoundError(`Endpoint ${endpointId} not found`);
+
     await db
       .insert(addressEndpoints)
       .values({ addressId, endpointId })
@@ -135,6 +172,7 @@ export class NeonEndpointRepository implements EndpointRepository {
         and(
           eq(addressEndpoints.addressId, addressId),
           eq(addressEndpoints.endpointId, endpointId),
+          inArray(addressEndpoints.endpointId, this.ownEndpoints()),
         ),
       );
   }
@@ -145,13 +183,22 @@ export class NeonEndpointRepository implements EndpointRepository {
     const [row] = await db
       .select()
       .from(endpointWebhookConfigs)
-      .where(eq(endpointWebhookConfigs.endpointId, endpointId))
+      .where(
+        and(
+          eq(endpointWebhookConfigs.endpointId, endpointId),
+          inArray(endpointWebhookConfigs.endpointId, this.ownEndpoints()),
+        ),
+      )
       .limit(1);
 
     return row ?? null;
   }
 
   async setWebhookConfig(config: EndpointWebhookConfig): Promise<void> {
+    if (!(await this.findById(config.endpointId))) {
+      throw new NotFoundError(`Endpoint ${config.endpointId} not found`);
+    }
+
     await db
       .insert(endpointWebhookConfigs)
       .values(config)
@@ -165,7 +212,12 @@ export class NeonEndpointRepository implements EndpointRepository {
     const rows = await db
       .select()
       .from(endpointEmailRecipients)
-      .where(eq(endpointEmailRecipients.endpointId, endpointId))
+      .where(
+        and(
+          eq(endpointEmailRecipients.endpointId, endpointId),
+          inArray(endpointEmailRecipients.endpointId, this.ownEndpoints()),
+        ),
+      )
       .orderBy(asc(endpointEmailRecipients.createdAt));
 
     return rows.map(toRecipient);
@@ -175,27 +227,54 @@ export class NeonEndpointRepository implements EndpointRepository {
     const [row] = await db
       .select()
       .from(endpointEmailRecipients)
-      .where(eq(endpointEmailRecipients.id, id))
+      .where(this.ownRecipient(id))
       .limit(1);
 
     return row ? toRecipient(row) : null;
   }
 
+  /**
+   * Counted and inserted under a lock on the endpoint row, so two additions at
+   * the same moment cannot both read "24 of 25" and leave 26.
+   */
   async addRecipient(
     endpointId: string,
     email: string,
+    limit?: number,
   ): Promise<EndpointEmailRecipient> {
     try {
-      const [row] = await db
-        .insert(endpointEmailRecipients)
-        .values({
-          id: newId('recipient'),
-          endpointId,
-          email: email.toLowerCase(),
-        })
-        .returning();
+      return await db.transaction(async (tx) => {
+        const [endpoint] = await tx
+          .select({ id: endpoints.id })
+          .from(endpoints)
+          .where(
+            and(eq(endpoints.tenantId, this.tenantId), eq(endpoints.id, endpointId)),
+          )
+          .for('update');
+        if (!endpoint) throw new NotFoundError(`Endpoint ${endpointId} not found`);
 
-      return toRecipient(row);
+        const [existing] = await tx
+          .select({ total: count() })
+          .from(endpointEmailRecipients)
+          .where(eq(endpointEmailRecipients.endpointId, endpoint.id));
+
+        if (limit !== undefined && existing.total >= limit) {
+          throw new ConflictError(
+            `This endpoint can hold at most ${limit} ${limit === 1 ? 'mailbox' : 'mailboxes'}.`,
+          );
+        }
+
+        const [row] = await tx
+          .insert(endpointEmailRecipients)
+          .values({
+            id: newId('recipient'),
+            endpointId: endpoint.id,
+            email: email.toLowerCase(),
+          })
+          .returning();
+
+        return toRecipient(row);
+      });
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new ConflictError(`${email} is already a recipient of this endpoint`);
@@ -213,7 +292,7 @@ export class NeonEndpointRepository implements EndpointRepository {
     await db
       .update(endpointEmailRecipients)
       .set({ verificationTokenHash: tokenHash, verificationExpiresAt: expiresAt })
-      .where(eq(endpointEmailRecipients.id, recipientId));
+      .where(this.ownRecipient(recipientId));
   }
 
   /**
@@ -237,7 +316,7 @@ export class NeonEndpointRepository implements EndpointRepository {
       })
       .where(
         and(
-          eq(endpointEmailRecipients.id, recipientId),
+          this.ownRecipient(recipientId),
           eq(endpointEmailRecipients.verificationTokenHash, tokenHash),
           sql`${endpointEmailRecipients.verificationExpiresAt} > ${now.toISOString()}::timestamptz`,
         ),
@@ -257,22 +336,47 @@ export class NeonEndpointRepository implements EndpointRepository {
         verificationTokenHash: null,
         verificationExpiresAt: null,
       })
-      .where(eq(endpointEmailRecipients.id, recipientId))
+      .where(this.ownRecipient(recipientId))
       .returning();
 
     if (!row) throw new NotFoundError(`Recipient ${recipientId} not found`);
     return toRecipient(row);
   }
 
+  /**
+   * The recipient's deliveries are removed with it, explicitly.
+   *
+   * The foreign key would set their `recipient_id` to null instead, and the
+   * unique index reads null as one shared value: once two inboxes had received
+   * the same message, removing the second would violate it and fail.
+   */
   async removeRecipient(recipientId: string): Promise<void> {
-    const deleted = await db
-      .delete(endpointEmailRecipients)
-      .where(eq(endpointEmailRecipients.id, recipientId))
-      .returning({ id: endpointEmailRecipients.id });
+    await db.transaction(async (tx) => {
+      await tx
+        .delete(endpointDeliveries)
+        .where(
+          and(
+            eq(endpointDeliveries.tenantId, this.tenantId),
+            eq(endpointDeliveries.recipientId, recipientId),
+          ),
+        );
 
-    if (deleted.length === 0) {
-      throw new NotFoundError(`Recipient ${recipientId} not found`);
-    }
+      const deleted = await tx
+        .delete(endpointEmailRecipients)
+        .where(this.ownRecipient(recipientId))
+        .returning({ id: endpointEmailRecipients.id });
+
+      if (deleted.length === 0) {
+        throw new NotFoundError(`Recipient ${recipientId} not found`);
+      }
+    });
+  }
+
+  private ownRecipient(recipientId: string) {
+    return and(
+      eq(endpointEmailRecipients.id, recipientId),
+      inArray(endpointEmailRecipients.endpointId, this.ownEndpoints()),
+    );
   }
 }
 

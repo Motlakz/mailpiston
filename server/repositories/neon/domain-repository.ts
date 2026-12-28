@@ -134,10 +134,10 @@ function toDomain(row: DomainRow): Domain {
 
 /** Postgres `unique_violation`. */
 export function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code?: unknown }).code === '23505'
-  );
+  if (typeof error !== 'object' || error === null) return false;
+  if ((error as { code?: unknown }).code === '23505') return true;
+
+  // Drizzle wraps the driver's error, so the code is one level down. Missing it
+  // turned every re-delivered message into a failure the provider retried.
+  return isUniqueViolation((error as { cause?: unknown }).cause);
 }

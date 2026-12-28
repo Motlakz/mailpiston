@@ -180,25 +180,17 @@ Unmeasured. Not a vulnerability, but it is the one unknown that could change
 the ingress architecture (§5.1), and it stays on this list until a real
 delivery has been measured.
 
-### DNS rebinding between our lookup and `fetch`'s · accepted 2026-09-08
+### DNS rebinding between our lookup and `fetch`'s · closed 2026-12-28
 
-`assertSafeWebhookUrl` resolves and rejects private addresses at configuration
-time and again immediately before every delivery, and redirects are never
-followed. `fetch` still performs its own resolution, so a record that changes
-between our lookup and its lookup is not covered.
+Deliveries go through `webhooks/safe-fetch.ts`, whose lookup judges the same
+address the socket then dials. Redirects are still never followed.
 
-Closing it needs a custom agent that dials the address we validated. **Accepted
-for now**: the window is milliseconds, and the attacker must already control
-DNS for a hostname the operator typed in themselves. Revisit if endpoint URLs
-ever become configurable by anyone but the operator.
+### Orphaned storage objects · closed 2026-12-28
 
-### Orphaned storage objects · accepted 2026-09-06
-
-Attachment bytes are written before the row, so a delivery that turns out to be
-a duplicate leaves objects nothing references. That is the correct direction to
-fail — the alternative is a committed row pointing at a key that does not exist
-— and retention now prunes by age regardless, so orphans do not accumulate
-forever when a policy is set. A dedicated sweep is still owed.
+A delivery that turns out to be a duplicate now deletes the objects it had just
+written. A crash between the write and the row can still leave one. There is
+deliberately no sweep that deletes objects missing from the database: pointed at
+the wrong database once, it would delete every attachment.
 
 ### No backup/restore drill has been performed · open
 

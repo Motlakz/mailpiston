@@ -25,5 +25,9 @@ export const POST = withApi<AddRecipientInput>(
 
     return NextResponse.json({ data: recipient }, { status: 201 });
   },
-  { endpoint: '/v1/endpoints', schema: addRecipientSchema },
+  {
+    endpoint: '/v1/endpoints',
+    schema: addRecipientSchema,
+    audit: { action: 'endpoint.recipient.add', resourceType: 'endpoint' },
+  },
 );

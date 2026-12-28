@@ -5,7 +5,7 @@ import { identifyAttachments } from '@/server/mail/attachments/inline-images';
 import { relayLocalToken } from '@/server/core/config';
 import { createInboundFingerprint } from '@/server/core/idempotency';
 import { newId } from '@/server/core/ids';
-import type { AddressWithDomain } from '@/server/core/types';
+import type { AddressWithDomain, Email, MailEvent } from '@/server/core/types';
 import {
   addressOf,
   classify,
@@ -159,6 +159,7 @@ export class InboundService {
     const thread = await this.resolveThread(normalized);
     const classification = this.classify(normalized, thread, lists);
 
+    const fingerprint = fingerprintFor(normalized, address);
     const result = await this.emails.createInbound({
       email: {
         id: emailId,
@@ -168,7 +169,7 @@ export class InboundService {
         addressId: address.id,
         providerMessageId: normalized.providerMessageId,
         messageId: normalized.messageId,
-        fingerprint: fingerprintFor(normalized, address),
+        fingerprint,
         direction: 'inbound',
         status: 'received',
         from: normalized.from,
@@ -200,6 +201,11 @@ export class InboundService {
     });
 
     if (result.duplicate) {
+      await this.discard([
+        ...attachments.map((file) => file.storageKey),
+        ...(rawStorageKey ? [rawStorageKey] : []),
+      ]);
+      await this.resumeFanOut(fingerprint, address);
       return { status: 'duplicate', emailId: null };
     }
 
@@ -228,17 +234,26 @@ export class InboundService {
       return { status: 'quarantined', emailId: result.email.id };
     }
 
-    // Fan-out runs after the message is durable and can never undo it: a
-    // personal mailbox or a customer's application being unreachable must not
-    // turn into a provider retry that then deduplicates, leaving the operator
-    // with no mail at all. Each destination is isolated from the others for the
-    // same reason — one failing endpoint must not cost the rest their delivery.
+    await this.fanOut({ email: result.email, address, event: result.event });
+
+    return { status: 'captured', emailId: result.email.id };
+  }
+
+  /**
+   * Runs after the message is durable and can never undo it: a personal
+   * mailbox or a customer's application being unreachable must not fail the
+   * provider's request. Each destination is isolated from the others for the
+   * same reason — one failing endpoint must not cost the rest their delivery.
+   */
+  private async fanOut(input: {
+    email: Email;
+    address: AddressWithDomain;
+    event: MailEvent;
+    resumed?: boolean;
+  }): Promise<void> {
     if (this.handlers.forwarding) {
       try {
-        await this.handlers.forwarding.forward({
-          email: result.email,
-          address,
-        });
+        await this.handlers.forwarding.forward(input);
       } catch (error) {
         console.error('Personal forwarding failed', error);
       }
@@ -246,17 +261,48 @@ export class InboundService {
 
     if (this.handlers.webhooks) {
       try {
-        await this.handlers.webhooks.dispatch({
-          email: result.email,
-          address,
-          event: result.event,
-        });
+        await this.handlers.webhooks.dispatch(input);
       } catch (error) {
         console.error('Webhook dispatch failed', error);
       }
     }
+  }
 
-    return { status: 'captured', emailId: result.email.id };
+  /**
+   * Finishes a fan-out that a crash cut short.
+   *
+   * The provider re-sends when it never heard back, which is exactly what
+   * happens when a process dies after storing the message and before telling
+   * anyone about it. Treating that second delivery as merely "already stored"
+   * lost the notification. Every destination is enqueued by constraint, so
+   * running this over a fan-out that did finish delivers nothing twice.
+   */
+  private async resumeFanOut(
+    fingerprint: string,
+    address: AddressWithDomain,
+  ): Promise<void> {
+    try {
+      const held = await this.emails.findCaptured(fingerprint);
+      if (!held || held.email.spamVerdict === 'spam' || held.email.deletedAt) return;
+
+      await this.fanOut({ ...held, address, resumed: true });
+    } catch (error) {
+      console.error('Could not resume delivery of a stored message', error);
+    }
+  }
+
+  /**
+   * Removes the bytes written for a message that turned out to be a duplicate.
+   * Their keys embed an id no row will ever have, so nothing else can find them.
+   */
+  private async discard(keys: string[]): Promise<void> {
+    for (const key of keys) {
+      try {
+        await this.resolveStorage().delete(key);
+      } catch (error) {
+        console.error('Could not remove an unused object', key, error);
+      }
+    }
   }
 
   /**

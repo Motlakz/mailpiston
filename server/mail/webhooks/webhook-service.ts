@@ -25,6 +25,7 @@ import { MAILPISTON_HEADERS, signPayload } from '@/sdk/src/signing';
 import { buildWebhookPayload, webhookEventTypeFor } from './payload';
 import { retryDelayMs } from './retry-schedule';
 import type { RetryScheduler } from './retry-scheduler';
+import { safeFetch, type SafeFetch } from './safe-fetch';
 import { assertSafeWebhookUrl } from './url-guard';
 
 /**
@@ -46,9 +47,10 @@ import { assertSafeWebhookUrl } from './url-guard';
  * **Exactly one deliverer per (event, endpoint).** `enqueue` elects it by
  * constraint, and `claim` re-elects it on every subsequent attempt.
  *
- * **The URL is re-checked immediately before the request.** A host that
- * resolved publicly at configuration time can be repointed at loopback
- * afterwards; see `url-guard.ts`.
+ * **The URL is re-checked immediately before the request, and its address
+ * again as the socket opens.** A host that resolved publicly at configuration
+ * time can be repointed at loopback afterwards; see `url-guard.ts` and
+ * `safe-fetch.ts`. Redirects are never followed, for the same reason.
  */
 export interface WebhookDeliveryOutcome {
   deliveryId: string;
@@ -89,6 +91,13 @@ export interface WebhookServiceOptions {
    * have had to write that down.
    */
   scheduler: RetryScheduler;
+  /**
+   * Who delivers a row that names a mailbox.
+   *
+   * Both kinds share one table, one schedule and one recovery sweep, so a
+   * delivery id arriving here may be a personal copy rather than a webhook.
+   */
+  mailboxes?: { attempt(deliveryId: string): Promise<AttemptResult> };
 }
 
 /** How much of a failing response is worth keeping in the delivery log. */
@@ -116,7 +125,7 @@ export class WebhookService {
     private readonly emails: EmailRepository,
     private readonly events: EventRepository,
     private readonly options: WebhookServiceOptions,
-    private readonly fetchImpl: typeof fetch = globalThis.fetch,
+    private readonly fetchImpl: SafeFetch = safeFetch,
   ) {}
 
   /**
@@ -188,7 +197,13 @@ export class WebhookService {
     const existing = await this.deliveries.findById(deliveryId);
     if (!existing) throw new NotFoundError(`Delivery ${deliveryId} not found`);
 
-    return this.attemptDelivery(deliveryId);
+    return this.attemptBy(existing);
+  }
+
+  private attemptBy(delivery: EndpointDelivery): Promise<AttemptResult> {
+    return delivery.recipientId !== null && this.options.mailboxes
+      ? this.options.mailboxes.attempt(delivery.id)
+      : this.attemptDelivery(delivery.id);
   }
 
   /**
@@ -208,7 +223,7 @@ export class WebhookService {
     // Already delivered, or in flight right now. Neither is worth re-sending.
     if (!requeued) return { skipped: true, reason: 'not-retryable' };
 
-    return this.attemptDelivery(deliveryId);
+    return this.attemptBy(requeued);
   }
 
   /**
@@ -496,9 +511,6 @@ export class WebhookService {
           [MAILPISTON_HEADERS.signature]: signature,
         },
         body,
-        // Never follow a redirect: a 302 to an internal address would walk
-        // straight past the guard that just validated the original host.
-        redirect: 'manual',
         signal: AbortSignal.timeout(this.options.timeoutMs),
       });
 

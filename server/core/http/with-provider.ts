@@ -7,6 +7,7 @@ import { WebhookVerificationError } from '@/server/core/errors';
 import { checkRateLimit } from '@/server/core/rate-limit';
 import { mailProviderRegistry } from '@/server/providers/registry';
 import type { ProviderId } from '@/server/providers/registry';
+import type { ProviderKeyScope } from '@/server/providers/types';
 
 import { errorResponse } from './with-api';
 import { readBodyText } from './body';
@@ -38,12 +39,35 @@ export interface ProviderContext {
   /** The exact bytes that were signed. */
   rawBody: string;
   payload: unknown;
+  /**
+   * Whether this delivery was signed with one of a workspace's own keys.
+   *
+   * The wrapper proves the request came from somebody we hold a key for. Which
+   * workspace it concerns is only known once it is parsed, so the handler asks
+   * again, for that workspace, before writing anything into it.
+   */
+  signedFor(tenantId: string): Promise<boolean>;
 }
 
 export interface WithProviderOptions {
   provider: ProviderId;
   /** Rate-limit bucket key, matching the paths in §9.3. */
   endpoint: string;
+}
+
+function verify(
+  request: Request,
+  rawBody: string,
+  scope?: ProviderKeyScope,
+): Promise<boolean> {
+  return mailProviderRegistry.active().verifyInboundWebhook(
+    new Request(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body: rawBody,
+    }),
+    scope,
+  );
 }
 
 export function withProvider(
@@ -72,14 +96,7 @@ export function withProvider(
       //    verifier to do it anyway would only throw on the absent webhook key.
       //    `config.ts` refuses `mock` in production, so this cannot become an
       //    unauthenticated ingress on a deployed instance.
-      const provider = mailProviderRegistry.active();
-      const verified = await provider.verifyInboundWebhook(
-        new Request(request.url, {
-          method: request.method,
-          headers: request.headers,
-          body: rawBody,
-        }),
-      );
+      const verified = await verify(request, rawBody);
 
       if (!verified) {
         throw new WebhookVerificationError();
@@ -125,8 +142,28 @@ export function withProvider(
     try {
       // 4. Parse, then 5. run.
       const payload: unknown = rawBody.length > 0 ? JSON.parse(rawBody) : {};
-      return await handler({ request, rawBody, payload });
+      return await handler({
+        request,
+        rawBody,
+        payload,
+        signedFor: async (tenantId) => {
+          const signed = await verify(request, rawBody, { tenantId });
+
+          if (!signed) {
+            console.warn(`[${options.provider}] ingress refused a delivery`, {
+              endpoint: options.endpoint,
+              reason: 'signed_by_another_workspace',
+              tenantId,
+            });
+          }
+
+          return signed;
+        },
+      });
     } catch (error) {
+      // The handler found the delivery was signed for a different workspace.
+      if (error instanceof WebhookVerificationError) return errorResponse(error);
+
       // Authenticated, but durable processing failed. Ask the provider to
       // retry; a 200 here would turn a temporary storage/database failure into
       // permanent mail loss.

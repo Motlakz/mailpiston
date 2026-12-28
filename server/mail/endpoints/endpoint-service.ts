@@ -346,7 +346,13 @@ export class EndpointService {
       }
     }
 
-    const recipient = await this.endpoints.addRecipient(endpointId, email);
+    // The checks above explain themselves; this one is what holds when two
+    // additions arrive together.
+    const recipient = await this.endpoints.addRecipient(
+      endpointId,
+      email,
+      endpoint.type === 'email' ? 1 : MAX_EMAIL_GROUP_RECIPIENTS,
+    );
 
     // Proof of control was already given: the address is this workspace's own,
     // and the inbox behind it answered its own challenge. Mailing a code to it

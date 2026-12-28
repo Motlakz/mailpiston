@@ -6,11 +6,13 @@ import { ForwardingService } from '@/server/mail/forwarding/forwarding-service';
 import { RelayService } from '@/server/mail/forwarding/relay-service';
 import { InboundService } from '@/server/mail/inbound/inbound-service';
 import { DefaultThreadResolver } from '@/server/mail/threads/thread-resolver';
+import { noRetryScheduler } from '@/server/mail/webhooks/retry-scheduler';
 import { MockMailProvider } from '@/server/providers/mock/provider';
 import type { NormalizedInboundEmail } from '@/server/providers/types';
 import { attachmentDisposition } from '@/server/storage';
 import {
   InMemoryAddressRepository,
+  InMemoryDeliveryRepository,
   InMemoryDomainRepository,
   InMemoryEmailRepository,
   InMemoryEndpointRepository,
@@ -82,9 +84,11 @@ describe('attachments end to end', () => {
       emails, addresses, events, new DefaultThreadResolver(threads), storage, { storeRawMime: false },
       {
         relay: new RelayService(relays, endpoints, emails, events, outbound),
-        forwarding: new ForwardingService(
-          endpoints, relays, events, provider, 30, domains, addresses, undefined, files,
-        ),
+        forwarding: new ForwardingService({
+          tenantId: 'ten_test', endpoints, relays, events, provider, ttlDays: 30, domains,
+          addresses, emails, deliveries: new InMemoryDeliveryRepository(),
+          scheduler: noRetryScheduler, files,
+        }),
       },
     );
 

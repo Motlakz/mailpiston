@@ -1,0 +1,22 @@
+name: Set up
+description: The pinned Bun and Node versions, and dependencies exactly as locked.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+        package-manager-cache: false
+
+    # Reads the version from "packageManager" in package.json.
+    - uses: oven-sh/setup-bun@v2
+
+    - uses: actions/cache@v6
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+        restore-keys: bun-${{ runner.os }}-
+
+    - run: bun install --frozen-lockfile
+      shell: bash

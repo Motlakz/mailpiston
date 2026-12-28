@@ -342,6 +342,16 @@ export class InMemoryEmailRepository implements EmailRepository {
     return this.rows.get(id) ?? null;
   }
 
+  async findCaptured(
+    fingerprint: string,
+  ): Promise<{ email: Email; event: MailEvent } | null> {
+    const email = [...this.rows.values()].find((row) => row.fingerprint === fingerprint);
+    const event = this.events.find(
+      (row) => row.emailId === email?.id && row.type === 'email.received',
+    );
+    return email && event ? { email, event } : null;
+  }
+
   async findByMessageId(messageId: string): Promise<Email | null> {
     return [...this.rows.values()].find((row) => row.messageId === messageId) ?? null;
   }
@@ -1065,7 +1075,7 @@ export class InMemoryDeliveryRepository implements DeliveryRepository {
     return requeued;
   }
 
-  async markDelivered(id: string, responseCode: number): Promise<void> {
+  async markDelivered(id: string, responseCode: number | null): Promise<void> {
     const existing = this.rows.get(id);
     if (!existing) return;
 
@@ -1104,6 +1114,14 @@ export class InMemoryDeliveryRepository implements DeliveryRepository {
       leaseExpiresAt: null,
       updatedAt: new Date(),
     });
+  }
+
+  async countFailedSince(since: Date): Promise<{ inboxes: number; webhooks: number }> {
+    const failed = [...this.rows.values()].filter(
+      (row) => row.status === 'failed' && row.updatedAt >= since,
+    );
+    const inboxes = failed.filter((row) => row.recipientId !== null).length;
+    return { inboxes, webhooks: failed.length - inboxes };
   }
 
   async listForEvent(eventId: string): Promise<EndpointDelivery[]> {

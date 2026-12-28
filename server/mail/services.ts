@@ -110,17 +110,21 @@ export function servicesFor(tenantId: string): MailServices {
       )),
 
     forwarding: () =>
-      (forwarding ??= new ForwardingService(
-        repositories.endpoints,
-        repositories.replyRelays,
-        repositories.events,
-        provider(),
-        env.RELAY_TOKEN_TTL_DAYS,
-        repositories.domains,
-        repositories.addresses,
+      (forwarding ??= new ForwardingService({
+        tenantId,
+        endpoints: repositories.endpoints,
+        relays: repositories.replyRelays,
+        events: repositories.events,
+        provider: provider(),
+        ttlDays: env.RELAY_TOKEN_TTL_DAYS,
+        domains: repositories.domains,
+        addresses: repositories.addresses,
+        emails: repositories.emails,
+        deliveries: repositories.deliveries,
+        scheduler: inngestRetryScheduler,
         egressBudget,
         files,
-      )),
+      })),
 
     relay: () =>
       (relay ??= new RelayService(
@@ -156,6 +160,7 @@ export function servicesFor(tenantId: string): MailServices {
           timeoutMs: env.WEBHOOK_TIMEOUT_MS,
           maxResponseBytes: env.WEBHOOK_MAX_RESPONSE_BYTES,
           scheduler: inngestRetryScheduler,
+          mailboxes: { attempt: (id) => bundle.forwarding().attempt(id) },
         },
       )),
 

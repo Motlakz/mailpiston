@@ -18,8 +18,31 @@ import { pendingMigrationCount } from '@/server/db/migration-state';
  * everything else carries on — so the symptom is one broken page and a stack
  * trace stripped by the production build. That is worth one query per health
  * check to make legible.
+ *
+ * The answer is reused for ten seconds. It is the one route that queries the
+ * database for anybody who asks, and that must not be a way to keep it busy.
  */
+const REUSE_MS = 10_000;
+let latest: { at: number; report: Promise<HealthReport> } | null = null;
+
+interface HealthReport {
+  body: Record<string, string | number>;
+  status: number;
+}
+
 export async function GET() {
+  if (!latest || Date.now() - latest.at > REUSE_MS) {
+    latest = { at: Date.now(), report: probe() };
+  }
+
+  const { body, status } = await latest.report;
+  return NextResponse.json(body, {
+    status,
+    headers: { 'Cache-Control': 'no-store' },
+  });
+}
+
+async function probe(): Promise<HealthReport> {
   const startedAt = Date.now();
 
   try {
@@ -27,10 +50,10 @@ export async function GET() {
   } catch (error) {
     console.error('Health check failed to reach the database', error);
 
-    return NextResponse.json(
-      { status: 'degraded', database: 'unreachable' },
-      { status: 503 },
-    );
+    return {
+      body: { status: 'degraded', database: 'unreachable' },
+      status: 503,
+    };
   }
 
   const pending = await pendingMigrationCount();
@@ -38,30 +61,15 @@ export async function GET() {
   if (pending === null) {
     // We reached the database but could not read its migration state. Say so
     // rather than reporting `ok`: "we could not tell" is not "fine".
-    return NextResponse.json({
-      status: 'ok',
-      database: 'ok',
-      schema: 'unknown',
-      latencyMs: Date.now() - startedAt,
-    });
+    return report('ok', 'unknown', 200);
   }
 
-  if (pending > 0) {
-    return NextResponse.json(
-      {
-        status: 'degraded',
-        database: 'ok',
-        schema: 'behind',
-        latencyMs: Date.now() - startedAt,
-      },
-      { status: 503 },
-    );
-  }
+  return pending > 0 ? report('degraded', 'behind', 503) : report('ok', 'ok', 200);
 
-  return NextResponse.json({
-    status: 'ok',
-    database: 'ok',
-    schema: 'ok',
-    latencyMs: Date.now() - startedAt,
-  });
+  function report(status: string, schema: string, code: number): HealthReport {
+    return {
+      body: { status, database: 'ok', schema, latencyMs: Date.now() - startedAt },
+      status: code,
+    };
+  }
 }

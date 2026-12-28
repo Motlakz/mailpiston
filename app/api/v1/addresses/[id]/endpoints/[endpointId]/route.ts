@@ -6,5 +6,8 @@ export const DELETE = withApi(
     await servicesFor(tenantId).endpoints().unbind(params.id, params.endpointId);
     return new Response(null, { status: 204 });
   },
-  { endpoint: '/v1/addresses' },
+  {
+    endpoint: '/v1/addresses',
+    audit: { action: 'address.endpoint.unbind', resourceType: 'address' },
+  },
 );

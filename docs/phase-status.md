@@ -4,7 +4,7 @@ Companion to [`PROJECT_ROADMAP.md`](./PROJECT_ROADMAP.md). What is built, what i
 deliberately deferred, and what still needs a live domain before it can be
 called done.
 
-Last updated: 2026-09-25.
+Last updated: 2026-12-28.
 
 ---
 
@@ -44,11 +44,13 @@ Consequences carried into the code, each marked in place:
 | Error hierarchy + `formatErrorResponse` | `server/core/errors/` |
 | Repository interfaces, one per aggregate | `server/repositories/types.ts` |
 | `withApi` / `withProvider` wrappers | `server/core/http/` |
-| Health route + error-path probe | `app/api/v1/health`, `app/api/v1/debug/error` |
+| Health route | `app/api/v1/health` |
 | Auth: Better Auth + GitHub, one allow-listed email | `server/core/auth/`, `proxy.ts` |
 | Dashboard shell, nine nav items, every page present | `app/(dashboard)/` |
 | Icon fallback chain, single import site | `components/icon.tsx` |
-| CI: lint, typecheck, test, boundaries, migration drift | `.github/workflows/ci.yml` |
+| CI: lint, types, tests on real Postgres, boundaries, migration drift, production build | `.github/workflows/ci.yml` |
+| Advisory audit and code scanning, weekly and per change | `.github/workflows/security.yml` |
+| Production health check after each deploy | `.github/workflows/after-deploy.yml` |
 
 Decisions made here, both from roadmap §5:
 

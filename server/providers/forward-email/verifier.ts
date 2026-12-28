@@ -1,5 +1,7 @@
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
 
+import type { ProviderKeyScope } from '@/server/providers/types';
+
 /**
  * Inbound webhook authenticity for Forward Email (roadmap §1.3).
  *
@@ -78,7 +80,9 @@ export function verifyAgainstAny(
 }
 
 /** Supplies the keys a request may have been signed with. */
-export type WebhookKeyResolver = () => Promise<readonly string[]>;
+export type WebhookKeyResolver = (
+  scope?: ProviderKeyScope,
+) => Promise<readonly string[]>;
 
 export class ForwardEmailVerifier {
   private readonly resolveKeys: WebhookKeyResolver;
@@ -93,12 +97,12 @@ export class ForwardEmailVerifier {
       typeof keys === 'function' ? keys : async () => (keys ? [keys] : []);
   }
 
-  async verify(request: Request): Promise<boolean> {
+  async verify(request: Request, scope?: ProviderKeyScope): Promise<boolean> {
     const signature = request.headers.get(SIGNATURE_HEADER);
     if (!signature) return false;
 
     const rawBody = await request.text();
-    const keys = await this.resolveKeys();
+    const keys = await this.resolveKeys(scope);
 
     return verifyAgainstAny(rawBody, signature, keys);
   }

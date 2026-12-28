@@ -8,6 +8,7 @@ import { getOperatorSession } from '@/server/core/auth/session';
 import { env } from '@/server/core/config';
 import { sha256Hex } from '@/server/core/crypto';
 import {
+  ForbiddenError,
   IdempotencyConflictError,
   RateLimitError,
   ValidationError,
@@ -123,6 +124,8 @@ export function withApi<TBody = undefined>(
           throw new Error('unreachable');
         }
 
+        assertSameOrigin(request);
+
         actor = `user:${session.userId}`;
         tenantId = session.tenantId;
       }
@@ -176,6 +179,27 @@ export function withApi<TBody = undefined>(
       return errorResponse(error, rateLimitInfo);
     }
   };
+}
+
+/**
+ * A cookie is sent by the browser, not chosen by the page, so a session alone
+ * does not prove the request came from the dashboard. `SameSite=Lax` already
+ * stops other sites; it does not stop a sibling subdomain, which counts as the
+ * same site. Browsers send `Origin` on every write and pages cannot forge it.
+ *
+ * API keys are exempt: nothing attaches one automatically.
+ */
+function assertSameOrigin(request: Request): void {
+  if (request.method === 'GET' || request.method === 'HEAD') return;
+
+  const origin = request.headers.get('origin');
+  if (origin === null) return;
+
+  const own = [new URL(env.APP_URL).host, request.headers.get('host')];
+
+  if (!URL.canParse(origin) || !own.includes(new URL(origin).host)) {
+    throw new ForbiddenError('This request came from another site');
+  }
 }
 
 async function claimRequestIdempotency(

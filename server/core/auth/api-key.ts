@@ -10,6 +10,38 @@ import { apiKeys } from '@/server/db/schema';
 const KEY_PREFIX = 'mp_live_';
 const DISPLAY_PREFIX_LENGTH = KEY_PREFIX.length + 6;
 
+/** What `generateApiKey` can produce. Anything else is refused unread. */
+const KEY_SHAPE = /^mp_live_[A-Za-z0-9_-]{32}$/;
+
+/**
+ * Keys recently looked up and not found.
+ *
+ * Rate limiting is per caller, and a bad key has no caller yet, so each attempt
+ * used to cost a query: a product left running with a revoked key would keep
+ * the database awake all day. A key that failed once will fail again, and a new
+ * key can never collide with one of these.
+ */
+const REJECTED_TTL_MS = 60_000;
+const REJECTED_MAX = 1_000;
+const rejected = new Map<string, number>();
+
+function recentlyRejected(hash: string): boolean {
+  const until = rejected.get(hash);
+  if (until === undefined) return false;
+  if (until > Date.now()) return true;
+
+  rejected.delete(hash);
+  return false;
+}
+
+function rememberRejected(hash: string): void {
+  // Oldest out first, so a flood of invented keys cannot grow this.
+  if (rejected.size >= REJECTED_MAX) {
+    rejected.delete(rejected.keys().next().value!);
+  }
+  rejected.set(hash, Date.now() + REJECTED_TTL_MS);
+}
+
 export interface ApiKeyIdentity {
   id: string;
   name: string;
@@ -49,6 +81,11 @@ export async function resolveApiKey(
   const token = parseBearer(authorizationHeader);
   if (!token) throw new AuthError('Missing API key');
 
+  const hash = sha256Hex(token);
+  if (!KEY_SHAPE.test(token) || recentlyRejected(hash)) {
+    throw new AuthError('Invalid API key');
+  }
+
   const now = new Date();
 
   const [row] = await db
@@ -56,14 +93,17 @@ export async function resolveApiKey(
     .from(apiKeys)
     .where(
       and(
-        eq(apiKeys.keyHash, sha256Hex(token)),
+        eq(apiKeys.keyHash, hash),
         isNull(apiKeys.revokedAt),
         or(isNull(apiKeys.expiresAt), gt(apiKeys.expiresAt, now)),
       ),
     )
     .limit(1);
 
-  if (!row) throw new AuthError('Invalid API key');
+  if (!row) {
+    rememberRejected(hash);
+    throw new AuthError('Invalid API key');
+  }
 
   // Fire-and-forget: last-used tracking must never fail or slow a request.
   void db

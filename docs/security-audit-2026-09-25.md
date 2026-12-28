@@ -1,5 +1,29 @@
 # MailPiston security and resilience audit — 2026-09-25
 
+> **Updated 2026-12-28.** The residual risks below were revisited; each now says
+> where it stands. Two new findings from that pass are listed first.
+
+## Found and fixed on 2026-12-28
+
+1. **Inbound mail could be signed by the wrong workspace.** A delivery was
+   accepted if it matched any workspace's webhook key, and owners choose their
+   own keys, so one workspace could forge mail into another. The signature is now
+   checked again against the workspace that owns the recipient. Not exploitable
+   while there was a single workspace, which there was.
+2. **Recipient, binding, and webhook-secret queries were not scoped.** They
+   relied on callers having checked the endpoint first, and the recipient routes
+   take their id from the URL. Every query now filters through the workspace's
+   own endpoints, and `server/test/database.test.ts` proves it on real Postgres.
+3. **Duplicate deliveries were reported as failures.** The database library wraps
+   errors, so the uniqueness check never matched and a re-delivered message
+   returned 503 instead of "already stored".
+4. **A domain name could be claimed twice.** Inbound routing now prefers the
+   workspace that verified it.
+5. **Smaller:** dashboard writes check `Origin`; pages send a content security
+   policy; malformed and recently refused API keys no longer reach the database;
+   the health check reuses its answer for ten seconds; adding, verifying and
+   removing inboxes, and connecting addresses, are now in the audit log.
+
 ## Outcome
 
 The abuse path that exhausted the provider quota is now bounded at several independent layers. A repeated inbound delivery collapses through idempotency; a personal-forward target, workspace, API caller, and reply-relay token each have separate ceilings; and outbound accounting charges provider-billable recipients rather than HTTP requests. The controls fail closed on paths that spend money or send data.
@@ -72,28 +96,49 @@ This is a safety-first idempotency contract: MailPiston does not replay a cached
 
 ### High priority
 
-1. **Transitive dependency advisories.** `bun audit --production` still reports 22 advisories: 8 high, 11 moderate, and 3 low. The remaining exact pins sit under Inngest/Vercel adapters and development tooling (`undici`, `ajv`, `minimatch`, `path-to-regexp`, and `esbuild`). Compatible top-level updates and a same-major `tar@7.5.21` override removed the critical archive advisory. Bun 1.3.14 cannot safely parent-scope the remaining exact pins. Upgrade the owning packages when patched releases land; do not use global overrides that could force incompatible majors into unrelated dependency trees.
+1. **Transitive dependency advisories. Mostly closed 2026-12-28.** 161
+   advisories (6 critical) are down to 2: zod 3 inside Inngest, which parses only
+   Inngest's own signed payloads, and an old esbuild inside development tooling.
+   The Security workflow fails on any new high or critical one.
 
-2. **Webhook DNS time-of-check/time-of-use.** MailPiston rejects every private DNS answer immediately before delivery, but `fetch` resolves the hostname again. An attacker controlling the configured hostname could change DNS in that narrow interval. Close this with a transport that connects to a validated, pinned address while preserving TLS hostname verification.
+2. **Webhook DNS time-of-check/time-of-use. Closed 2026-12-28.** The socket now
+   dials the address that was checked (`webhooks/safe-fetch.ts`), with TLS still
+   verified against the hostname.
 
-3. **Personal-forward durability.** The inbound message remains safe if forwarding fails, but personal forwards do not yet have their own durable delivery row and recovery worker. A process crash after inbound commit and before/during notification can leave the UI copy present without the personal copy. Model forwards as leased deliveries, like webhooks.
+3. **Personal-forward durability. Closed 2026-12-28.** Each copy is a leased
+   delivery row with the webhook retry schedule and recovery sweep. A provider
+   re-delivery also finishes a fan-out that a crash interrupted. Delivery is at
+   least once: a crash in the instant after the provider accepts can send the
+   operator a second copy.
 
 ### Medium priority
 
-4. **Monthly quota race.** The monthly plan limit counts persisted outbound rows before the next send. Concurrent sends can pass the same remaining-capacity check. The atomic daily egress budget limits the blast radius, but the monthly counter should eventually become an atomic reservation or database-enforced ledger.
+4. **Monthly quota race. Accepted.** Concurrent sends can pass the same
+   remaining-capacity check, overshooting by at most the number in flight. The
+   daily budget is atomic and bounds it.
 
-5. **Ambiguous provider acceptance.** A crash after the mail provider accepts a message but before MailPiston records `sent` can leave a queued row. Automatic retry could duplicate customer mail, so reconciliation needs a provider idempotency key or a provider-message lookup before retrying.
+5. **Ambiguous provider acceptance. Now visible.** A crash after the provider
+   accepts a message can leave it `queued`. It is not retried, since that could
+   send a customer the same mail twice; the Overview lists it for a person to
+   check.
 
-6. **Distributed auth abuse.** Better Auth's built-in throttle is process-local. Multi-instance deployments should also enforce login and invalid-credential limits at the edge using a shared store/WAF.
+6. **Distributed auth abuse. Accepted.** Production has no password login, only
+   GitHub, so there is nothing to guess. Better Auth's throttle stays per
+   instance.
 
-7. **Unauthenticated API-key guessing.** API route limits apply after credential resolution, so large volumes of invalid keys can still cause database reads. Add an edge IP/device limit before application authentication without trusting it as the authorization mechanism.
+7. **Unauthenticated API-key guessing. Reduced.** Keys are 192 random bits, so
+   the concern is load, not discovery. Malformed keys are refused without a query
+   and a refused key is remembered for a minute. A flood of well-formed invented
+   keys still needs a rate rule in the Vercel Firewall.
 
-8. **Email-group cap race.** The service checks membership count before insert. Simultaneous additions can exceed 25 unless the cap is moved into a transaction or enforced with a serialized database operation.
+8. **Email-group cap race. Closed 2026-12-28.** Counted and inserted under a lock.
 
 ## Operational recommendations
 
-- Set the daily limits below the provider's real account allowance and alert at 50%, 75%, and 90% utilization.
-- Alert on relay rejections, rate-limit errors, forwarding failures, expired delivery leases, and queued outbound rows older than the provider timeout.
+- Set the daily limits below the provider's real account allowance. The Overview
+  warns at 50%, 75%, and 90%.
+- The Overview also lists refused inbox replies, forwards and webhooks that gave
+  up, overdue retries, and sends that were never confirmed. Nothing is emailed.
 - Rotate a compromised relay by revoking its row; tokens already expire after the configured TTL.
 - Require callers to generate a fresh `Idempotency-Key` for each intentional send/reply and retain it until the result has been reconciled.
 - Keep endpoint secrets and per-domain provider webhook keys encrypted at rest and rotate `SECRET_ENCRYPTION_KEY` only through the supported previous-key migration that re-encrypts existing values.
