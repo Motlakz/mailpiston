@@ -1,6 +1,6 @@
 import Image from "next/image";
 
-import mark from "@/public/mailpistonlogo-2.png";
+import mark from "@/public/mailpiston-mark.svg";
 
 export type BrandSize = "sm" | "md" | "lg";
 
@@ -18,7 +18,7 @@ export function Brand({
 }) {
   return (
     <a className="brand" data-size={size} href={href} aria-label={label}>
-      <Image className="brand-mark" src={mark} alt="" aria-hidden priority />
+      <Image className="brand-mark" src={mark} alt="" aria-hidden unoptimized loading="eager" />
       {wordmark ? <BrandWordmark /> : null}
     </a>
   );
