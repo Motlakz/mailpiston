@@ -20,5 +20,9 @@ export const POST = withApi<BindEndpointInput>(
     await servicesFor(tenantId).endpoints().bind(params.id, body.endpointId);
     return NextResponse.json({ data: { bound: true } }, { status: 201 });
   },
-  { endpoint: '/v1/addresses', schema: bindEndpointSchema },
+  {
+    endpoint: '/v1/addresses',
+    schema: bindEndpointSchema,
+    audit: { action: 'address.endpoint.bind', resourceType: 'address' },
+  },
 );

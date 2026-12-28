@@ -31,5 +31,9 @@ export const POST = withApi<VerifyRecipientInput>(
 
     return NextResponse.json({ data: recipient });
   },
-  { endpoint: '/v1/endpoints', schema: verifyRecipientSchema },
+  {
+    endpoint: '/v1/endpoints',
+    schema: verifyRecipientSchema,
+    audit: { action: 'endpoint.recipient.verify', resourceType: 'endpoint' },
+  },
 );

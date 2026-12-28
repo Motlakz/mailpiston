@@ -71,6 +71,29 @@ beforeEach(() => {
   claimIdempotencyRequest.mockResolvedValue('claimed');
 });
 
+describe('withApi with a dashboard session', () => {
+  const from = (origin: string | null) =>
+    route(
+      new Request('https://mailpiston.test/v1/endpoints', {
+        method: 'POST',
+        headers: { host: 'mailpiston.test', ...(origin ? { origin } : {}) },
+      }),
+    );
+
+  it.each(['https://evil.example', 'https://other.mailpiston.test', 'null'])(
+    'refuses a write sent from %s',
+    async (origin) => {
+      expect((await from(origin)).status).toBe(403);
+      expect(record).not.toHaveBeenCalled();
+    },
+  );
+
+  it('accepts its own pages, and callers that are not browsers', async () => {
+    expect((await from('https://mailpiston.test')).status).toBe(201);
+    expect((await from(null)).status).toBe(201);
+  });
+});
+
 describe('withApi idempotency', () => {
   function send(key: string, text = 'hello') {
     return new Request('https://mailpiston.test/v1/emails/send', {
