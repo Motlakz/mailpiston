@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, lt, lte, or, sql } from 'drizzle-orm';
 
 import { relayLocalToken } from '@/server/core/config';
 import { sha256Hex } from '@/server/core/crypto';
@@ -10,6 +10,7 @@ import {
   apiKeys,
   domains,
   emails,
+  endpointDeliveries,
   replyRelays,
   tenantMembers,
   tenants,
@@ -43,6 +44,27 @@ export async function tenantForUser(userId: string): Promise<string | null> {
     .limit(1);
 
   return row?.tenantId ?? null;
+}
+
+/** Tenants with a webhook delivery that is overdue or was abandoned mid-attempt. */
+export async function tenantIdsWithDueDeliveries(now: Date): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ tenantId: endpointDeliveries.tenantId })
+    .from(endpointDeliveries)
+    .where(
+      or(
+        and(
+          eq(endpointDeliveries.status, 'pending'),
+          lte(endpointDeliveries.nextAttemptAt, now),
+        ),
+        and(
+          eq(endpointDeliveries.status, 'delivering'),
+          lt(endpointDeliveries.leaseExpiresAt, now),
+        ),
+      ),
+    );
+
+  return rows.map((row) => row.tenantId);
 }
 
 /** The tenant an API key belongs to, looked up by hash. */
