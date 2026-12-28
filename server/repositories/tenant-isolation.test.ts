@@ -24,14 +24,19 @@ const files = readdirSync(NEON_DIR).filter((name) =>
   name.endsWith('-repository.ts'),
 );
 
-/** Reachable only through an already-scoped parent id, so they carry no column. */
-const UNSCOPED_TABLES = [
+/**
+ * Tables with no tenant column, reached through a parent that has one.
+ *
+ * A statement on one must name that parent's scope itself. "The caller already
+ * checked the parent" was the rule here once, and the recipient routes take
+ * their id straight from the URL: nobody had checked anything.
+ */
+const CHILD_TABLES = [
   'addressEndpoints',
-  'domainWebhookKeys',
   'endpointWebhookConfigs',
   'endpointEmailRecipients',
-  'providerReconciliationItems',
 ];
+const CHILD_SCOPES = /ownEndpoints\(\)|ownRecipient\(|endpoint\.id/;
 
 describe('repository tenant scoping', () => {
   it('finds every repository', () => {
@@ -66,8 +71,17 @@ describe('repository tenant scoping', () => {
       const body = statement.split(';')[0];
       if (!/\b(from|into|insert|update|delete)\b/i.test(body)) continue;
 
-      // Statements touching only a table with no tenant column of its own.
-      if (UNSCOPED_TABLES.some((table) => body.includes(table))) continue;
+      // Inserts are preceded by an ownership check, which a separate statement
+      // in the same method performs; reads, updates and deletes carry it.
+      if (CHILD_TABLES.some((table) => body.includes(table))) {
+        if (/\binsert\(/.test(body)) continue;
+        expect(
+          CHILD_SCOPES.test(body) || body.includes('tenantId'),
+          `${file}: a child-table statement does not scope through its parent:\n${body.trim().slice(0, 240)}`,
+        ).toBe(true);
+        continue;
+      }
+      if (body.includes('insert(providerReconciliationItems)')) continue;
 
       const filtersDirectly = body.includes('tenantId');
       const filtersByName = scopedNames.some((name) =>
