@@ -2,6 +2,8 @@ import 'server-only';
 
 import { eq } from 'drizzle-orm';
 
+import type { ProviderKeyScope } from '@/server/providers/types';
+
 import { env } from '@/server/core/config';
 import { decryptSecret, encryptSecret } from '@/server/core/crypto';
 import { db } from '@/server/db/client';
@@ -21,7 +23,10 @@ import { domainWebhookKeys, domains } from '@/server/db/schema';
  */
 const CACHE_TTL_MS = 60_000;
 
-let cache: { keys: readonly string[]; expiresAt: number } | null = null;
+let cache: {
+  keys: ReadonlyArray<{ tenantId: string; key: string }>;
+  expiresAt: number;
+} | null = null;
 
 /**
  * Every key an inbound request may have been signed with.
@@ -31,18 +36,43 @@ let cache: { keys: readonly string[]; expiresAt: number } | null = null;
  * simply by POSTing garbage at the ingress. A minute is short enough that a
  * rotated key takes effect on its own, and `invalidateWebhookKeyCache` makes it
  * immediate for the operator who just changed it.
+ *
+ * With a `tenantId`, only that workspace's keys. A key is text its owner
+ * chose, so matching *some* stored key proves the sender is *a* customer, not
+ * that the mail is for the workspace it names. See `ProviderKeyScope`.
  */
-export async function resolveInboundWebhookKeys(): Promise<readonly string[]> {
+export async function resolveInboundWebhookKeys(
+  scope: ProviderKeyScope = {},
+): Promise<readonly string[]> {
+  const stored = await storedKeys();
+  const fallback = env.FORWARD_EMAIL_WEBHOOK_KEY;
+
+  return Array.from(
+    new Set([
+      ...stored
+        .filter((row) => !scope.tenantId || row.tenantId === scope.tenantId)
+        .map((row) => row.key),
+      // Set by whoever runs the deployment, never by a workspace.
+      ...(fallback ? [fallback] : []),
+    ]),
+  );
+}
+
+async function storedKeys() {
   const now = Date.now();
   if (cache && cache.expiresAt > now) return cache.keys;
 
   const rows = await db
-    .select({ keyCiphertext: domainWebhookKeys.keyCiphertext })
-    .from(domainWebhookKeys);
+    .select({
+      tenantId: domains.tenantId,
+      keyCiphertext: domainWebhookKeys.keyCiphertext,
+    })
+    .from(domainWebhookKeys)
+    .innerJoin(domains, eq(domainWebhookKeys.domainId, domains.id));
 
-  const stored = rows.flatMap((row) => {
+  const keys = rows.flatMap((row) => {
     try {
-      return [decryptSecret(row.keyCiphertext)];
+      return [{ tenantId: row.tenantId, key: decryptSecret(row.keyCiphertext) }];
     } catch (error) {
       // A key that will not decrypt means SECRET_ENCRYPTION_KEY changed under
       // it. Skip it loudly rather than throwing: one unreadable key must not
@@ -51,11 +81,6 @@ export async function resolveInboundWebhookKeys(): Promise<readonly string[]> {
       return [];
     }
   });
-
-  const fallback = env.FORWARD_EMAIL_WEBHOOK_KEY;
-  const keys = Array.from(
-    new Set(fallback ? [...stored, fallback] : stored),
-  );
 
   cache = { keys, expiresAt: now + CACHE_TTL_MS };
   return keys;
@@ -109,7 +134,7 @@ export async function deleteDomainWebhookKey(domainId: string): Promise<void> {
  * The plaintext is discarded immediately. Nothing in the UI ever needs it back;
  * a getter that returned it would exist only to be misused.
  */
-export async function listDomainsWithWebhookKeys(): Promise<
+export async function listDomainsWithWebhookKeys(tenantId: string): Promise<
   Array<{
     domainId: string;
     domainName: string;
@@ -125,7 +150,8 @@ export async function listDomainsWithWebhookKeys(): Promise<
       keyCiphertext: domainWebhookKeys.keyCiphertext,
     })
     .from(domainWebhookKeys)
-    .innerJoin(domains, eq(domainWebhookKeys.domainId, domains.id));
+    .innerJoin(domains, eq(domainWebhookKeys.domainId, domains.id))
+    .where(eq(domains.tenantId, tenantId));
 
   return rows.map(({ keyCiphertext, ...row }) => ({
     ...row,

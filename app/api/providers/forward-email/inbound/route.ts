@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 
+import { WebhookVerificationError } from '@/server/core/errors';
 import { withProvider } from '@/server/core/http';
 import { tenantForInboundRecipient } from '@/server/core/tenancy/resolve';
 import { servicesFor } from '@/server/mail/services';
@@ -18,7 +19,7 @@ import { mailProviderRegistry } from '@/server/providers/registry';
  * acknowledging receipt.
  */
 export const POST = withProvider(
-  async ({ payload }) => {
+  async ({ payload, signedFor }) => {
     // Normalising needs no credentials — it is pure parsing of a body whose
     // signature the wrapper already verified.
     const provider = mailProviderRegistry.active();
@@ -37,6 +38,8 @@ export const POST = withProvider(
         reason: 'no_tenant_for_recipient',
       });
     }
+
+    if (!(await signedFor(tenantId))) throw new WebhookVerificationError();
 
     const result = await servicesFor(tenantId).inbound().capture(normalized);
 

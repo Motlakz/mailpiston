@@ -72,7 +72,7 @@ export default async function DomainsPage({
   const repositories = repositoriesFor(tenantId);
   const [domains, withKeys, latestRun] = await Promise.all([
     repositories.domains.list(),
-    listDomainsWithWebhookKeys(),
+    listDomainsWithWebhookKeys(tenantId),
     repositories.reconciliation.latestRun(),
   ]);
 

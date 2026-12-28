@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, eq, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, lte, or, sql } from 'drizzle-orm';
 
 import { relayLocalToken } from '@/server/core/config';
 import { sha256Hex } from '@/server/core/crypto';
@@ -85,13 +85,18 @@ export async function tenantForApiKeyHash(
  *
  * This is the inbound path: a provider delivers a message for
  * `support@example.com` and nothing in the request says whose workspace that
- * is. The domain name is the only handle, and it is unique per install.
+ * is. The domain name is the only handle.
+ *
+ * A name is unique per workspace, not per install, so two can hold a row for
+ * the same one. Verified wins, because only the real owner can publish the DNS
+ * that verifies it; adding somebody else's domain must not divert their mail.
  */
 export async function tenantForDomain(name: string): Promise<string | null> {
   const [row] = await db
     .select({ tenantId: domains.tenantId })
     .from(domains)
     .where(eq(sql`lower(${domains.name})`, name.toLowerCase()))
+    .orderBy(desc(eq(domains.status, 'verified')), asc(domains.createdAt))
     .limit(1);
 
   return row?.tenantId ?? null;

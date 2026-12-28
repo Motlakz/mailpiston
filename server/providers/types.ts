@@ -176,6 +176,18 @@ export interface NormalizedMailEvent {
   detail: Record<string, unknown>;
 }
 
+/**
+ * Which keys may vouch for a delivery.
+ *
+ * Unscoped answers "did a provider we hold any key for send this?", which is
+ * all that can be asked before the body is parsed. Scoped to a workspace it
+ * answers "was this signed for *them*?", which is what must be true before the
+ * delivery is written into their mailbox.
+ */
+export interface ProviderKeyScope {
+  tenantId?: string;
+}
+
 export interface MailProvider {
   readonly id: string;
 
@@ -198,7 +210,10 @@ export interface MailProvider {
   send(input: SendEmailInput): Promise<ProviderSendResult>;
   reply(input: ReplyEmailInput): Promise<ProviderSendResult>;
 
-  verifyInboundWebhook(request: Request): Promise<boolean>;
+  verifyInboundWebhook(
+    request: Request,
+    scope?: ProviderKeyScope,
+  ): Promise<boolean>;
 
   normalizeInbound(payload: unknown): Promise<NormalizedInboundEmail>;
   normalizeDeliveryEvent(payload: unknown): Promise<NormalizedMailEvent>;

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 
+import { WebhookVerificationError } from '@/server/core/errors';
 import { withProvider } from '@/server/core/http';
 import { tenantForProviderMessage } from '@/server/core/tenancy/resolve';
 import { servicesFor } from '@/server/mail/services';
@@ -15,7 +16,7 @@ import { mailProviderRegistry } from '@/server/providers/registry';
  * mail sent before this deployment, or sent by something else on the account.
  */
 export const POST = withProvider(
-  async ({ payload }) => {
+  async ({ payload, signedFor }) => {
     const provider = mailProviderRegistry.active();
     const event = await provider.normalizeDeliveryEvent(payload);
 
@@ -31,6 +32,8 @@ export const POST = withProvider(
       // acknowledged: retrying it would not make it ours.
       return NextResponse.json({ received: true, emailId: null });
     }
+
+    if (!(await signedFor(tenantId))) throw new WebhookVerificationError();
 
     const { emailId } = await servicesFor(tenantId).outbound().recordDeliveryEvent({
       type: event.type,

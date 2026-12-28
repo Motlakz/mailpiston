@@ -12,6 +12,7 @@ import type {
   OutboundQuota,
   ProviderAlias,
   ProviderDomain,
+  ProviderKeyScope,
   ProviderSendResult,
   ReplyEmailInput,
   SendEmailInput,
@@ -208,8 +209,11 @@ export class ForwardEmailProvider implements MailProvider {
 
   // --- Ingress --------------------------------------------------------------
 
-  verifyInboundWebhook(request: Request): Promise<boolean> {
-    return this.verifier.verify(request);
+  verifyInboundWebhook(
+    request: Request,
+    scope?: ProviderKeyScope,
+  ): Promise<boolean> {
+    return this.verifier.verify(request, scope);
   }
 
   normalizeInbound(payload: unknown): Promise<NormalizedInboundEmail> {
