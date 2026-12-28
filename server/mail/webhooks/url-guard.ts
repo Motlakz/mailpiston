@@ -21,12 +21,9 @@ import { ValidationError } from '@/server/core/errors';
  * `127.0.0.1` afterwards, which is DNS rebinding, and the second check is what
  * makes that pointless.
  *
- * One residual gap is worth naming rather than hiding: `fetch` performs its own
- * resolution, so a record that changes between our lookup and its lookup is not
- * covered. Closing that needs a custom agent that dials the address we
- * validated, which is a larger change than this phase carries. The window is
- * milliseconds wide and the attacker must already control DNS for a hostname
- * the operator typed in themselves.
+ * Both answer a question about DNS, not about the connection. The request itself
+ * goes through `safe-fetch.ts`, which applies `isPrivateAddress` to the very
+ * address the socket dials, so a record changed in between gains nothing.
  */
 
 /** Ranges that must never be reachable from a configured endpoint. */
@@ -115,7 +112,14 @@ function isPrivateIPv6(address: string): boolean {
     return isPrivateIPv4(embedded(g6, g7));
   }
 
+  // 6to4 (2002:a.b.c.d::) also carries an IPv4 destination, and Teredo hides
+  // one behind an obfuscation nobody hosts a webhook on.
+  if (g0 === 0x2002) return isPrivateIPv4(embedded(g1, g2));
+  if (g0 === 0x2001 && g1 === 0) return true;
+  if (g0 === 0x64 && g1 === 0xff9b) return true; // 64:ff9b:1::/48 local NAT64
+
   if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7  unique local
+  if ((g0 & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local, deprecated
   if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
   if ((g0 & 0xff00) === 0xff00) return true; // ff00::/8  multicast
 
