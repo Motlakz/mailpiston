@@ -34,22 +34,36 @@ export function ConversationList({
   initialItems,
   initialCursor,
   show,
+  search,
+  addressId,
   selectedId,
 }: {
   initialItems: EmailListItem[];
   initialCursor: string | null;
   /** The active filter key, carried into both the query and the row links. */
   show: string;
+  search?: string;
+  addressId?: string;
   selectedId?: string;
 }) {
   const [selectingAll, setSelectingAll] = useState(false);
   const selection = useOptimisticStore((state) => state.selected);
   const selectMany = useOptimisticStore((state) => state.selectMany);
+
+  // Shared by every request below, "select all matching" included: a page that
+  // dropped the search would hand unrelated messages to a bulk action.
+  const paramsFor = () => {
+    const params = new URLSearchParams(FILTER_PARAMS[show] ?? '');
+    if (search) params.set('q', search);
+    if (addressId) params.set('addressId', addressId);
+    return params;
+  };
+
   const query = useInfiniteQuery<Page>({
-    queryKey: ['emails', show],
+    queryKey: ['emails', show, search ?? '', addressId ?? ''],
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam }) => {
-      const params = new URLSearchParams(FILTER_PARAMS[show] ?? '');
+      const params = paramsFor();
       params.set('limit', String(PAGE_SIZE));
       if (pageParam) params.set('cursor', String(pageParam));
 
@@ -108,7 +122,7 @@ export function ConversationList({
       let cursor = query.data.pages.at(-1)?.nextCursor ?? null;
 
       while (cursor && allItems.length < 500) {
-        const params = new URLSearchParams(FILTER_PARAMS[show] ?? '');
+        const params = paramsFor();
         params.set('limit', String(Math.min(PAGE_SIZE, 500 - allItems.length)));
         params.set('cursor', cursor);
         const body = await apiEnvelope<{
@@ -166,7 +180,7 @@ export function ConversationList({
         <ConversationRow
           key={email.id}
           email={email}
-          href={hrefFor(show, email.id)}
+          href={hrefFor({ show, search, addressId, id: email.id })}
           selected={email.id === selectedId}
           view={show}
         />
@@ -203,9 +217,21 @@ const FILTER_PARAMS: Record<string, string> = {
   bin: 'deleted=true&spamVerdict=clean&spamVerdict=suspicious&spamVerdict=spam',
 };
 
-function hrefFor(show: string, id: string): string {
+function hrefFor({
+  show,
+  search,
+  addressId,
+  id,
+}: {
+  show: string;
+  search?: string;
+  addressId?: string;
+  id: string;
+}): string {
   const params = new URLSearchParams();
   if (show !== 'inbox') params.set('show', show);
+  if (search) params.set('q', search);
+  if (addressId) params.set('addressId', addressId);
   params.set('id', id);
   return `/mail?${params}`;
 }

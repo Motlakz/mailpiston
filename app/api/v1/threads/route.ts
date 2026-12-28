@@ -11,6 +11,7 @@ export const GET = withApi(
     const page = await repositories.threads.list({
       limit: params.get('limit') ? Number(params.get('limit')) : undefined,
       cursor: params.get('cursor'),
+      query: params.get('q') ?? undefined,
     });
 
     return NextResponse.json({ data: page.items, nextCursor: page.nextCursor });

@@ -2,7 +2,7 @@ import 'server-only';
 
 import { and, asc, eq } from 'drizzle-orm';
 
-import { ConflictError } from '@/server/core/errors';
+import { ConflictError, NotFoundError } from '@/server/core/errors';
 import { newId } from '@/server/core/ids';
 import type { MailFilterEntry } from '@/server/core/types';
 import { db } from '@/server/db/client';
@@ -73,6 +73,33 @@ export class NeonMailFilterRepository implements MailFilterRepository {
         throw new ConflictError(
           `${data.pattern} is already on the ${data.kind} list`,
         );
+      }
+      throw error;
+    }
+  }
+
+  async update(
+    id: string,
+    data: { pattern?: string; note?: string | null },
+  ): Promise<MailFilterEntry> {
+    try {
+      const [row] = await db
+        .update(mailFilterEntries)
+        // An edited entry is somebody's decision now, whoever first made it.
+        .set({ ...data, source: 'operator' })
+        .where(
+          and(
+            eq(mailFilterEntries.tenantId, this.tenantId),
+            eq(mailFilterEntries.id, id),
+          ),
+        )
+        .returning();
+
+      if (!row) throw new NotFoundError(`Filter ${id} not found`);
+      return toEntry(row);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new ConflictError(`${data.pattern} is already on that list`);
       }
       throw error;
     }

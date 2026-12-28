@@ -18,6 +18,17 @@
   z-index: 90;
 }
 .landing-main { overflow: clip; width: 100%; }
+
+/* The hero is readable from the first paint and only settles into place: no
+   opacity, because hidden text does not count as painted. */
+@keyframes landing-settle { from { translate: 0 1.1rem; } }
+@keyframes landing-settle-side { from { translate: 2.2rem 0; scale: .98; } }
+@keyframes landing-packet { from { scale: 0 1; } }
+@keyframes landing-swap { from { opacity: 0; translate: 0 6px; } }
+.landing-v2 .hero-title__line, .landing-v2 .hero-reveal { animation: landing-settle .7s cubic-bezier(.2,.8,.2,1); }
+.landing-v2 .hero-visual { animation: landing-settle-side .9s cubic-bezier(.2,.8,.2,1); }
+.landing-v2 .hero-title__packet { animation: landing-packet .6s .15s cubic-bezier(.2,.8,.2,1) backwards; }
+.landing-v2 .swap-in { animation: landing-swap .22s ease-out; }
 .landing-v2 h1, .landing-v2 h2, .landing-v2 h3 {
   font-family: var(--font-geist-sans), Arial, sans-serif;
   font-weight: 540;
@@ -58,7 +69,7 @@
 .landing-v2 .button:active { transform: translateY(1px) scale(.985); }
 
 /* Three icons on one rail: the lit segment is the current theme. */
-.landing-v2 .theme-toggle { padding: 2px; }
+.landing-v2 .theme-toggle { --toggle-pad: 2px; }
 .landing-v2 .theme-toggle__option { height: 26px; width: 26px; }
 .landing-v2 .theme-toggle__option svg { height: 15px; width: 15px; }
 
@@ -70,7 +81,13 @@
 }
 .landing-v2 .hero::after { background: linear-gradient(90deg, transparent, var(--landing-hairline), transparent); bottom: 0; content: ""; height: 1px; left: 8%; position: absolute; right: 8%; }
 .landing-v2 .hero-grid { background-image: linear-gradient(var(--landing-hairline) 1px, transparent 1px), linear-gradient(90deg, var(--landing-hairline) 1px, transparent 1px); background-size: 72px 72px; mask-image: radial-gradient(ellipse 72% 74% at 70% 37%, black, transparent); opacity: .32; }
-.landing-v2 .hero-orb { filter: blur(16px); opacity: .72; }
+/* Soft by gradient, not by filter: a blur this size is repainted on the main thread. */
+.landing-v2 .hero-orb { filter: none; opacity: .72; }
+.landing-v2 .hero-orb--blue { background: radial-gradient(circle at 48% 48%, #d7f3fb, var(--blue) 45%, color-mix(in srgb, var(--blue) 45%, transparent) 60%, transparent 71%); }
+/* Room for a finger on the demo's smallest controls. */
+.landing-v2 .address-list button, .landing-v2 .list-filter button, .landing-v2 .reply-composer__footer > div button { min-height: 26px; min-width: 26px; }
+.landing-v2 .price-card > small { color: var(--muted); font-size: .75rem; }
+.landing-v2 .price-card--featured > small { color: #aab6b8; }
 .landing-v2 .hero-thread { border: 1px solid color-mix(in srgb, var(--orange) 42%, transparent); border-radius: 50%; height: 42rem; pointer-events: none; position: absolute; right: -11rem; top: 3rem; transform: rotate(-18deg); width: 59rem; }
 .landing-v2 .hero > .hero-thread { position: absolute; }
 .landing-v2 .hero-thread::before { background: var(--orange); border-radius: 50%; box-shadow: 0 0 0 8px color-mix(in srgb, var(--orange) 13%, transparent); content: ""; height: 7px; left: 13%; position: absolute; top: 22%; width: 7px; }
@@ -240,7 +257,7 @@
 .dark .landing-v2 .price-card:not(.price-card--featured) > p, .dark .landing-v2 .price-card:not(.price-card--featured) li, .dark .landing-v2 .price-line > span, .dark .landing-v2 .access-note p, .dark .landing-v2 .faq-list details p { color: #a7b4b7; }
 .dark .landing-v2 .price-card--featured { background: #eef2f1; color: #0d1416; }
 .dark .landing-v2 .price-card--featured .eyebrow { color: #365d6b; }
-.dark .landing-v2 .price-card--featured > p, .dark .landing-v2 .price-card--featured .price-line > span, .dark .landing-v2 .price-card--featured li { color: #4d5d61; }
+.dark .landing-v2 .price-card--featured > p, .dark .landing-v2 .price-card--featured > small, .dark .landing-v2 .price-card--featured .price-line > span, .dark .landing-v2 .price-card--featured li { color: #4d5d61; }
 .dark .landing-v2 .price-card--featured li { border-color: rgba(13,20,22,.12); }
 .dark .landing-v2 .price-card--featured .button--dark { background: #0d1416; color: #fff; }
 .dark .landing-v2 .access-note { background: rgba(255,255,255,.045); }

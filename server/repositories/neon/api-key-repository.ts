@@ -37,6 +37,17 @@ export class NeonApiKeyRepository implements ApiKeyRepository {
     return rows.map(toApiKey);
   }
 
+  async rename(id: string, name: string): Promise<ApiKey> {
+    const [row] = await db
+      .update(apiKeys)
+      .set({ name })
+      .where(and(eq(apiKeys.tenantId, this.tenantId), eq(apiKeys.id, id)))
+      .returning();
+
+    if (!row) throw new NotFoundError(`API key ${id} not found`);
+    return toApiKey(row);
+  }
+
   /**
    * Revocation is a timestamp, not a delete: an audit trail that loses the key
    * a request used is not an audit trail.

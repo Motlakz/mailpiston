@@ -437,7 +437,7 @@ export function AddDomainForm() {
         />
         {/* Off by default: a catch-all means receiving mail for local parts
             that do not exist, which the inbound pipeline must then drop. */}
-        Catch-all
+        Receive mail sent to any name (catch-all)
       </Label>
 
       <Button type="submit" disabled={pending}>

@@ -1,17 +1,22 @@
 import 'server-only';
 
+import { messageUrl } from '@/server/core/config';
 import { randomToken, sha256Hex } from '@/server/core/crypto';
 import { mapWithConcurrency } from '@/server/core/concurrency';
-import { ConflictError, ValidationError } from '@/server/core/errors';
+import { ConflictError } from '@/server/core/errors';
 import type { AddressWithDomain, Email } from '@/server/core/types';
+import type { LoadedAttachments } from '@/server/mail/attachments/attachment-store';
 import type { EgressBudget } from '@/server/mail/emails/egress-budget';
 import type { MailProvider } from '@/server/providers/types';
 import type {
+  AddressRepository,
   DomainRepository,
   EndpointRepository,
   EventRepository,
   ReplyRelayRepository,
 } from '@/server/repositories/types';
+
+import { resolveMailboxes, type ForwardTarget } from './resolve-mailboxes';
 
 /**
  * Personal-inbox forwarding (plan §19).
@@ -43,12 +48,6 @@ import type {
  * outbound messages in the thread. They do still cost a provider send, which is
  * why they are counted separately rather than not at all.
  */
-export interface ForwardTarget {
-  endpointId: string;
-  recipientId: string;
-  email: string;
-}
-
 export class ForwardingService {
   constructor(
     private readonly endpoints: EndpointRepository,
@@ -57,8 +56,17 @@ export class ForwardingService {
     private readonly provider: MailProvider,
     private readonly ttlDays: number,
     private readonly domains: DomainRepository,
+    private readonly addresses: AddressRepository,
     private readonly egressBudget: EgressBudget = {
       async reserve() {},
+    },
+    /** The message's stored files, so a forward carries what the original did. */
+    private readonly files: {
+      loadForSending(email: Email): Promise<LoadedAttachments>;
+    } = {
+      async loadForSending() {
+        return { attachments: [], omitted: [] };
+      },
     },
   ) {}
 
@@ -66,18 +74,39 @@ export class ForwardingService {
     email: Email;
     address: AddressWithDomain;
   }): Promise<{ delivered: number; failed: number }> {
-    const targets = await this.targetsFor(input.address.id);
-    if (targets.length === 0) return { delivered: 0, failed: 0 };
+    const { targets, deadEnds } = await resolveMailboxes(
+      {
+        endpoints: this.endpoints,
+        addresses: this.addresses,
+        domains: this.domains,
+      },
+      input.address.id,
+    );
+
+    for (const deadEnd of deadEnds) {
+      await this.events.create({
+        emailId: input.email.id,
+        type: 'personal_forward.failed',
+        metadata: {
+          endpointId: deadEnd.endpointId,
+          recipientId: deadEnd.recipientId,
+          error: `${deadEnd.email} is a MailPiston address with no real inbox connected, so there was nowhere to deliver.`,
+        },
+      });
+    }
+
+    if (targets.length === 0) return { delivered: 0, failed: deadEnds.length };
 
     // The reply address must stay on the same domain as the managed address.
     // A workspace-wide relay made support@one.example appear to reply through
     // reply+token@another.example when both domains belonged to one operator.
     const relayDomain = await this.domains.findByName(input.address.domainName);
+    const files = await this.loadFiles(input.email);
     const outcomes = await mapWithConcurrency(targets, 5, async (target) => {
       try {
         await this.notify(
           target,
-          input,
+          { ...input, files },
           relayDomain?.relayEnabled && relayDomain.status === 'verified'
             ? relayDomain.name
             : null,
@@ -98,42 +127,31 @@ export class ForwardingService {
     });
 
     const delivered = outcomes.filter(Boolean).length;
-    return { delivered, failed: outcomes.length - delivered };
+    return {
+      delivered,
+      failed: outcomes.length - delivered + deadEnds.length,
+    };
   }
 
-  /** Verified, enabled recipients of every enabled email endpoint on the address. */
-  private async targetsFor(addressId: string): Promise<ForwardTarget[]> {
-    const endpoints = await this.endpoints.listForAddress(addressId);
-    const targets: ForwardTarget[] = [];
-
-    for (const endpoint of endpoints) {
-      if (endpoint.type === 'webhook') continue;
-
-      const recipients = await this.endpoints.listRecipients(endpoint.id);
-
-      for (const recipient of recipients) {
-        // Unverified recipients are silently skipped rather than attempted:
-        // an unproven address is exactly the case forwarding must not reach.
-        if (!recipient.verifiedAt || !recipient.enabled) continue;
-
-        targets.push({
-          endpointId: endpoint.id,
-          recipientId: recipient.id,
-          email: recipient.email,
-        });
-      }
+  /** A copy without its files still beats no copy, so this never throws. */
+  private async loadFiles(email: Email): Promise<LoadedAttachments> {
+    try {
+      return await this.files.loadForSending(email);
+    } catch (error) {
+      console.error('Could not load attachments to forward', email.id, error);
+      return { attachments: [], omitted: ['Attachments'] };
     }
-
-    return targets;
   }
 
   private async notify(
     target: ForwardTarget,
-    { email, address }: { email: Email; address: AddressWithDomain },
+    {
+      email,
+      address,
+      files,
+    }: { email: Email; address: AddressWithDomain; files: LoadedAttachments },
     relayDomain: string | null,
   ): Promise<void> {
-    await this.assertExternalTarget(target.email);
-
     if (!relayDomain) {
       throw new ConflictError(
         `Personal forwarding for ${address.email} is disabled until ${address.domainName} is verified and enabled for replies on the Domains page.`,
@@ -168,10 +186,11 @@ export class ForwardingService {
       to: [target.email],
       replyTo,
       subject: email.subject ?? '(no subject)',
-      text: notificationBody(email, address.email),
+      text: notificationBody(email, address.email, files.omitted),
       ...(email.html
-        ? { html: notificationHtml(email, address.email) }
+        ? { html: notificationHtml(email, address.email, files.omitted) }
         : {}),
+      ...(files.attachments.length > 0 ? { attachments: files.attachments } : {}),
       headers: {
         // Loop prevention: our own ingress drops anything wearing these, and
         // well-behaved autoresponders stay quiet for `auto-generated`.
@@ -211,30 +230,21 @@ export class ForwardingService {
 
     return relayAddress;
   }
-
-  private async assertExternalTarget(email: string): Promise<void> {
-    const domainName = recipientDomain(email);
-    if (!domainName) throw new ValidationError('Forward target is not a valid email address');
-
-    if (await this.domains.findByName(domainName)) {
-      throw new ConflictError(
-        `Refusing to forward to ${email}: it belongs to a domain managed by this MailPiston workspace.`,
-      );
-    }
-  }
 }
 
-function recipientDomain(email: string): string | null {
-  const separator = email.lastIndexOf('@');
-  return separator > 0 ? email.slice(separator + 1).trim().toLowerCase() : null;
-}
-
-function notificationBody(email: Email, managedAddress: string): string {
+function notificationBody(
+  email: Email,
+  managedAddress: string,
+  omitted: string[],
+): string {
   const header = [
     'MailPiston delivery',
     `Original sender: ${email.from}`,
     `Received by MailPiston at: ${managedAddress}`,
     `Reply to this message and MailPiston sends it to ${email.from} as ${managedAddress}.`,
+    ...(omitted.length > 0
+      ? [`Not included here: ${omitted.join(', ')}. Open it at ${messageUrl(email.id)}`]
+      : []),
   ]
     .join('\n');
 
@@ -247,19 +257,36 @@ function notificationBody(email: Email, managedAddress: string): string {
  * `Reply-To` look like an accidental loop. Keep the original HTML intact, but
  * put an escaped routing explanation in the visible HTML alternative too.
  */
-function notificationHtml(email: Email, managedAddress: string): string {
+function notificationHtml(
+  email: Email,
+  managedAddress: string,
+  omitted: string[],
+): string {
   const sender = escapeHtml(email.from);
   const receivedAt = escapeHtml(managedAddress);
 
-  return [
+  const banner = [
     '<div style="border:1px solid #d4d4d4;padding:12px;margin:0 0 16px;font-family:system-ui,sans-serif;font-size:14px;line-height:1.5">',
     '<strong>MailPiston delivery</strong><br>',
     `Original sender: ${sender}<br>`,
     `Received by MailPiston at: ${receivedAt}<br>`,
     `Reply to this message and MailPiston will send your response to ${sender} as ${receivedAt}.`,
+    ...(omitted.length > 0
+      ? [
+          `<br>Not included here: ${escapeHtml(omitted.join(', '))}. <a href="${escapeHtml(messageUrl(email.id))}">Open it in MailPiston</a>.`,
+        ]
+      : []),
     '</div>',
-    email.html ?? '',
   ].join('');
+
+  // Inside the original's own <body>. In front of it, the document's <head>
+  // lands mid-page, and clients then drop its styles.
+  const html = email.html ?? '';
+  const open = html.match(/<body\b[^>]*>/i);
+  if (open?.index === undefined) return banner + html;
+
+  const at = open.index + open[0].length;
+  return html.slice(0, at) + banner + html.slice(at);
 }
 
 function escapeHtml(value: string): string {

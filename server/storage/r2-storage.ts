@@ -11,6 +11,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env } from '@/server/core/config';
 import { ExternalAPIError } from '@/server/core/errors';
 
+import { attachmentDisposition } from './content-disposition';
 import type { PutOptions, Storage, StoredObject } from './types';
 
 /**
@@ -57,7 +58,7 @@ export class R2Storage implements Storage {
           Body: body,
           ContentType: options.contentType,
           ContentDisposition: options.filename
-            ? `attachment; filename="${sanitizeFilename(options.filename)}"`
+            ? attachmentDisposition(options.filename)
             : undefined,
         }),
       );
@@ -104,15 +105,6 @@ export class R2Storage implements Storage {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * Attachment filenames arrive from strangers. A quote or newline here would
- * let a sender inject arbitrary directives into the Content-Disposition
- * header, so only a conservative set of characters survives.
- */
-function sanitizeFilename(filename: string): string {
-  return filename.replace(/[^\w.\- ]+/g, '_').slice(0, 200) || 'attachment';
 }
 
 export function r2StorageFromEnv(): R2Storage | null {

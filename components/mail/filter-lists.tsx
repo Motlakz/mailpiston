@@ -7,8 +7,13 @@ import { Icon } from '@/components/icon';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardHeader } from '@/components/ui/card';
+import { Dialog } from '@/components/ui/dialog';
+import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { apiRequest, messageFor } from '@/lib/api-client';
+import { matchesQuery } from '@/lib/list-params';
+
+const PAGE_SIZE = 10;
 import type { MailFilterEntry } from '@/server/core/types';
 
 /**
@@ -26,22 +31,38 @@ import type { MailFilterEntry } from '@/server/core/types';
  * that is refused, whoever decided it.
  */
 export function FilterLists({ entries }: { entries: MailFilterEntry[] }) {
-  const allow = entries.filter((entry) => entry.kind === 'allow');
-  const deny = entries.filter((entry) => entry.kind === 'deny');
+  const [query, setQuery] = useState('');
+  const matching = entries.filter((entry) =>
+    matchesQuery(query.trim(), entry.pattern, entry.note),
+  );
+  const allow = matching.filter((entry) => entry.kind === 'allow');
+  const deny = matching.filter((entry) => entry.kind === 'deny');
 
   return (
     <div className="grid gap-4 md:grid-cols-2">
+      {entries.length > 0 ? (
+        <Input
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search trusted and blocked senders"
+          aria-label="Search trusted and blocked senders"
+          className="md:col-span-2"
+        />
+      ) : null}
       <FilterList
         kind="allow"
         title="Trusted senders"
         caption="Always reach your inbox, whatever the rules say, and are never blocked automatically. A trusted address gets through even if its domain is blocked."
         entries={allow}
+        searching={query.trim() !== ''}
       />
       <FilterList
         kind="deny"
         title="Blocked senders"
         caption="Refused on arrival: nothing is stored or delivered, and the attempt is logged as rejected. Remove an entry to let them back in."
         entries={deny}
+        searching={query.trim() !== ''}
       />
     </div>
   );
@@ -52,15 +73,24 @@ function FilterList({
   title,
   caption,
   entries,
+  searching,
 }: {
   kind: MailFilterEntry['kind'];
   title: string;
   caption: string;
   entries: MailFilterEntry[];
+  searching: boolean;
 }) {
   const router = useRouter();
   const [pattern, setPattern] = useState('');
   const [note, setNote] = useState('');
+  const [editing, setEditing] = useState<MailFilterEntry | null>(null);
+  const [requestedPage, setPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(entries.length / PAGE_SIZE));
+  // Clamped rather than reset: a search or a removal can shorten the list
+  // underneath the page being looked at.
+  const page = Math.min(requestedPage, totalPages);
+  const visible = entries.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -100,7 +130,12 @@ function FilterList({
   return (
     <Card className="gap-0 py-0">
       <CardHeader className="border-b px-5 py-3.5">
-        <h3 className="text-sm font-medium">{title}</h3>
+        <h3 className="text-sm font-medium">
+          {title}{' '}
+          <span className="font-normal text-muted-foreground tabular-nums">
+            {entries.length}
+          </span>
+        </h3>
         <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{caption}</p>
       </CardHeader>
 
@@ -132,12 +167,13 @@ function FilterList({
 
       {entries.length === 0 ? (
         <p className="px-5 py-4 text-xs text-muted-foreground">
-          Nothing here yet. Add one here, or use Trust and Block on any message.
-          A bare domain covers its subdomains.
+          {searching
+            ? 'Nothing matches.'
+            : 'Nothing here yet. Add one here, or use Trust and Block on any message. A bare domain covers its subdomains.'}
         </p>
       ) : (
         <ul className="divide-y divide-border">
-          {entries.map((entry) => (
+          {visible.map((entry) => (
             <li
               key={entry.id}
               className="flex items-center gap-3 px-5 py-2"
@@ -159,6 +195,14 @@ function FilterList({
               <Button
                 variant="ghost"
                 size="icon-sm"
+                aria-label={`Edit ${entry.pattern}`}
+                onClick={() => setEditing(entry)}
+              >
+                <Icon name="edit" size={12} />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
                 aria-label={`Remove ${entry.pattern}`}
                 disabled={pending}
                 onClick={() => remove(entry.id)}
@@ -169,7 +213,98 @@ function FilterList({
           ))}
         </ul>
       )}
+
+      {totalPages > 1 ? (
+        <nav
+          aria-label={`${title} pages`}
+          className="flex items-center justify-between gap-3 border-t border-border px-5 py-2.5"
+        >
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, entries.length)} of {entries.length}
+          </span>
+          <span className="flex gap-1.5">
+            <Button variant="outline" size="sm" disabled={page === 1} onClick={() => setPage(page - 1)}>
+              Previous
+            </Button>
+            <Button variant="outline" size="sm" disabled={page === totalPages} onClick={() => setPage(page + 1)}>
+              Next
+            </Button>
+          </span>
+        </nav>
+      ) : null}
+
+      {editing ? (
+        <EditEntry entry={editing} onClose={() => setEditing(null)} />
+      ) : null}
     </Card>
+  );
+}
+
+function EditEntry({
+  entry,
+  onClose,
+}: {
+  entry: MailFilterEntry;
+  onClose: () => void;
+}) {
+  const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function save(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setError(null);
+
+    try {
+      await apiRequest(`/api/v1/mail-filters/${entry.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          pattern: String(form.get('pattern')),
+          note: String(form.get('note')).trim() || null,
+        }),
+      });
+      onClose();
+      router.refresh();
+    } catch (caught) {
+      setError(messageFor(caught));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => (open ? null : onClose())}
+      title={entry.kind === 'allow' ? 'Edit trusted sender' : 'Edit blocked sender'}
+    >
+      <form onSubmit={save} className="flex flex-col gap-3.5">
+        <Field>
+          <FieldLabel htmlFor="filter-pattern">Address or domain</FieldLabel>
+          <Input
+            id="filter-pattern"
+            name="pattern"
+            defaultValue={entry.pattern}
+            required
+            className="font-mono"
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="filter-note">Note (optional)</FieldLabel>
+          <Input id="filter-note" name="note" defaultValue={entry.note ?? ''} maxLength={200} />
+        </Field>
+        {error ? <p className="text-xs text-destructive">{error}</p> : null}
+        <div className="flex justify-end gap-2 border-t border-border pt-3">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            {busy ? 'Saving…' : 'Save'}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

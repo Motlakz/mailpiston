@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { AttachmentStore } from '@/server/mail/attachments/attachment-store';
+import { identifyAttachments } from '@/server/mail/attachments/inline-images';
 import { relayLocalToken } from '@/server/core/config';
 import { createInboundFingerprint } from '@/server/core/idempotency';
 import { newId } from '@/server/core/ids';
@@ -18,14 +20,13 @@ import type { WebhookService } from '@/server/mail/webhooks/webhook-service';
 import type { NormalizedInboundEmail } from '@/server/providers/types';
 import type {
   AddressRepository,
-  CreateAttachmentData,
   EmailRepository,
   EventRepository,
   InboundThreadTarget,
   MailFilterRepository,
 } from '@/server/repositories/types';
 import type { Storage } from '@/server/storage';
-import { attachmentKey, rawMimeKey } from '@/server/storage';
+import { rawMimeKey } from '@/server/storage';
 
 /**
  * The Phase 4 pipeline (roadmap Phase 4, plan §11).
@@ -86,6 +87,7 @@ export interface InboundHandlers {
 
 export class InboundService {
   private readonly resolveStorage: () => Storage;
+  private readonly files: AttachmentStore;
 
   constructor(
     private readonly emails: EmailRepository,
@@ -97,6 +99,7 @@ export class InboundService {
     private readonly handlers: InboundHandlers = {},
   ) {
     this.resolveStorage = typeof storage === 'function' ? storage : () => storage;
+    this.files = new AttachmentStore(emails, this.resolveStorage);
   }
 
   async capture(normalized: NormalizedInboundEmail): Promise<InboundResult> {
@@ -150,7 +153,8 @@ export class InboundService {
     // embed it, and the bytes go up before the row goes in.
     const emailId = newId('email');
 
-    const attachments = await this.storeAttachments(emailId, normalized);
+    const body = identifyAttachments(normalized.html, normalized.attachments);
+    const attachments = await this.files.save(emailId, body.attachments);
     const rawStorageKey = await this.storeRawMime(emailId, normalized);
     const thread = await this.resolveThread(normalized);
     const classification = this.classify(normalized, thread, lists);
@@ -172,7 +176,7 @@ export class InboundService {
         cc: normalized.cc,
         subject: normalized.subject,
         text: normalized.text,
-        html: normalized.html,
+        html: body.html,
         inReplyTo: normalized.inReplyTo,
         references: normalized.references,
         rawStorageKey,
@@ -381,34 +385,6 @@ export class InboundService {
     });
 
     return { status: 'rejected', emailId: null, reason };
-  }
-
-  private async storeAttachments(
-    emailId: string,
-    normalized: NormalizedInboundEmail,
-  ): Promise<CreateAttachmentData[]> {
-    const stored: CreateAttachmentData[] = [];
-
-    for (const attachment of normalized.attachments) {
-      const bytes = Buffer.from(attachment.content, 'base64');
-      const key = attachmentKey(emailId, newId('attachment'));
-
-      await this.resolveStorage().put(key, bytes, {
-        contentType: attachment.contentType,
-        filename: attachment.filename,
-      });
-
-      stored.push({
-        filename: attachment.filename,
-        contentType: attachment.contentType,
-        // The provider's declared size and the decoded length can disagree.
-        // The decoded length is what a download will actually produce.
-        sizeBytes: bytes.byteLength,
-        storageKey: key,
-      });
-    }
-
-    return stored;
   }
 
   private async storeRawMime(

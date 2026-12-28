@@ -19,10 +19,11 @@ const URL_PUBLIC = 'https://93.184.216.34/hook';
 let endpoints: InMemoryEndpointRepository;
 let service: EndpointService;
 let domains: InMemoryDomainRepository;
+let addresses: InMemoryAddressRepository;
 
 beforeEach(async () => {
   domains = new InMemoryDomainRepository();
-  const addresses = new InMemoryAddressRepository(domains);
+  addresses = new InMemoryAddressRepository(domains);
   const threads = new InMemoryThreadRepository();
   const emails = new InMemoryEmailRepository(threads);
   const events = new InMemoryEventRepository();
@@ -172,12 +173,45 @@ describe('rotating and repointing', () => {
 });
 
 describe('mailbox endpoints', () => {
-  it('refuses a forwarding recipient on a managed domain', async () => {
-    const { endpoint } = await service.create({ name: 'Loop', type: 'email' });
+  async function managed(localPart: string) {
+    const domain = await domains.findByName('managed.example');
+    return addresses.create({
+      domainId: domain!.id,
+      localPart,
+      providerAliasId: null,
+      canSend: false,
+      enabled: true,
+    });
+  }
+
+  it('refuses a managed address that leads to no real inbox, and says what to do', async () => {
+    const { endpoint } = await service.create({ name: 'Company', type: 'email' });
 
     await expect(
-      service.addRecipient(endpoint.id, 'support@managed.example'),
-    ).rejects.toThrow(/mail loop/);
+      service.addRecipient(endpoint.id, 'me@managed.example'),
+    ).rejects.toThrow(/does not exist yet/);
+
+    await managed('me');
+    await expect(
+      service.addRecipient(endpoint.id, 'me@managed.example'),
+    ).rejects.toThrow(/no real inbox connected/);
+  });
+
+  it('accepts a managed address with a real inbox behind it, with no code to enter', async () => {
+    const me = await managed('me');
+    const inbox = (await service.create({ name: 'Phone', type: 'email' })).endpoint;
+    const phone = await service.addRecipient(inbox.id, 'me@gmail.example');
+    await endpoints.markRecipientVerified(phone.id);
+    await service.bind(me.id, inbox.id);
+
+    const { endpoint } = await service.create({ name: 'Company', type: 'email' });
+    const recipient = await service.addRecipient(endpoint.id, 'me@managed.example');
+
+    expect(recipient.verifiedAt).not.toBeNull();
+    await expect(service.bind(me.id, endpoint.id)).rejects.toThrow(/itself/);
+
+    await managed('support');
+    expect(await service.bindDomain(me.domainId, endpoint.id)).toEqual({ connected: 1 });
   });
 
   it('still refuses recipients on a webhook endpoint', async () => {

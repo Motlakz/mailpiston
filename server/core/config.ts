@@ -315,6 +315,11 @@ export function inboundIngressUrl(): string {
   return new URL('/api/providers/forward-email/inbound', env.APP_URL).toString();
 }
 
+/** Where the operator reads a message in the dashboard. */
+export function messageUrl(emailId: string): string {
+  return new URL(`/mail/${emailId}`, env.APP_URL).toString();
+}
+
 /**
  * Authenticated download URL for an attachment, as published in the webhook
  * payload (§13). Built from `APP_URL` for the same reason the ingress URL is:

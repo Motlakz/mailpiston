@@ -34,6 +34,7 @@ export default async function LogsPage({
   const addressId = single(params.addressId);
   const endpointId = single(params.endpointId);
   const since = single(params.since);
+  const query = single(params.q)?.trim();
   const cursor = single(params.cursor);
 
   const [addresses, endpoints] = await Promise.all([
@@ -53,12 +54,13 @@ export default async function LogsPage({
     // events someone filtering by address is usually looking for.
     recipient: address?.email,
     endpointId: endpointId ?? undefined,
+    query,
     since: since ? sinceDate(since) : undefined,
     limit: PAGE_SIZE,
     cursor,
   });
 
-  const filtered = Boolean(type || addressId || endpointId || since);
+  const filtered = Boolean(type || addressId || endpointId || since || query);
   const pagination = cursorPageLinks({
     pathname: '/logs',
     params,
@@ -74,7 +76,6 @@ export default async function LogsPage({
 
       <div>
         <LogFilters
-          current={{ type, addressId, endpointId, since }}
           eventTypes={MAIL_EVENT_TYPES.map((value) => ({
             value,
             label: value,

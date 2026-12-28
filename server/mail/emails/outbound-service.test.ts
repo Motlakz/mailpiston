@@ -28,6 +28,7 @@ let outbound: OutboundService;
 let inbound: InboundService;
 let sendableId: string;
 let inboundOnlyId: string;
+let provisioned: string[];
 
 beforeEach(async () => {
   domains = new InMemoryDomainRepository();
@@ -37,7 +38,16 @@ beforeEach(async () => {
   events = new InMemoryEventRepository();
   provider = new MockMailProvider();
 
-  outbound = new OutboundService(emails, addresses, events, threads, provider);
+  provisioned = [];
+  outbound = new OutboundService(
+    emails, addresses, events, threads, provider, undefined, undefined,
+    {
+      async ensureSendable(id) {
+        provisioned.push(id);
+        await addresses.update(id, { canSend: true, providerAliasId: 'alias_new' });
+      },
+    },
+  );
   inbound = new InboundService(
     emails,
     addresses,
@@ -165,15 +175,34 @@ describe('OutboundService.send', () => {
     expect(emails.rows.size).toBe(0);
   });
 
-  it('refuses an inbound-only address named by email, with the same reason as by id', async () => {
+  it('sets an address up for sending on its first send, instead of a catch-all 400', async () => {
+    const message = {
+      from: `Fixture <notices@${DOMAIN}>`,
+      to: ['customer@example.com'],
+      subject: 'A gift for you',
+      text: 'Open it.',
+    };
+
+    const email = await outbound.send(message);
+    await outbound.send(message);
+
+    expect(email.status).toBe('sent');
+    expect(provider.sentMessages).toHaveLength(2);
+    expect(provisioned).toEqual([inboundOnlyId]);
+  });
+
+  it('still refuses a disabled address, and does not set it up', async () => {
+    await addresses.update(inboundOnlyId, { enabled: false });
+
     await expect(
       outbound.send({
-        from: `notices@${DOMAIN}`,
+        addressId: inboundOnlyId,
         to: ['customer@example.com'],
         subject: 'Nope',
-        text: 'This address has no alias to authorise a From.',
+        text: 'body',
       }),
-    ).rejects.toThrow(/inbound-only/);
+    ).rejects.toThrow(/disabled/);
+    expect(provisioned).toEqual([]);
   });
 
   it('refuses a from that is not an address at all', async () => {
@@ -197,15 +226,24 @@ describe('OutboundService.send', () => {
     ).rejects.toThrow(/needs a `from` address/);
   });
 
-  it('refuses an inbound-only address rather than letting the provider refuse it', async () => {
+  it('leaves no row behind when the address cannot be set up', async () => {
+    const unable = new OutboundService(
+      emails, addresses, events, threads, provider, undefined, undefined,
+      {
+        async ensureSendable() {
+          throw new Error('provider unavailable');
+        },
+      },
+    );
+
     await expect(
-      outbound.send({
+      unable.send({
         addressId: inboundOnlyId,
         to: ['customer@example.com'],
         subject: 'Nope',
-        text: 'This address has no alias to authorise a From.',
+        text: 'body',
       }),
-    ).rejects.toThrow(/inbound-only/);
+    ).rejects.toThrow(/provider unavailable/);
 
     expect(provider.sentMessages).toHaveLength(0);
     expect(emails.rows.size).toBe(0);

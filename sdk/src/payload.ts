@@ -78,8 +78,10 @@ export interface MailpistonEmail {
   subject: string | null;
   text: string | null;
   /**
-   * The HTML body exactly as it arrived. It is untrusted input from a stranger
-   * — sanitize before rendering, and never inject it into a page as-is.
+   * The HTML body. It is untrusted input from a stranger — sanitize before
+   * rendering, and never inject it into a page as-is.
+   *
+   * A picture in it reads `cid:<id>`, where the id is one of `attachments`.
    */
   html: string | null;
 

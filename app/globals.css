@@ -511,7 +511,8 @@ textarea:focus-visible {
   border: 1px solid var(--line);
   border-radius: 999px;
   display: inline-flex;
-  padding: 3px;
+  padding: var(--toggle-pad, 3px);
+  position: relative;
 }
 .theme-toggle__option {
   align-items: center;
@@ -534,9 +535,15 @@ textarea:focus-visible {
 .theme-toggle__thumb {
   background: var(--ink);
   border-radius: 999px;
-  inset: 0;
+  bottom: var(--toggle-pad, 3px);
+  left: var(--toggle-pad, 3px);
   position: absolute;
+  top: var(--toggle-pad, 3px);
+  transition: transform .28s cubic-bezier(.2, .8, .2, 1);
+  width: calc((100% - 2 * var(--toggle-pad, 3px)) / 3);
 }
+.theme-toggle[data-choice="system"] .theme-toggle__thumb { transform: translateX(100%); }
+.theme-toggle[data-choice="dark"] .theme-toggle__thumb { transform: translateX(200%); }
 .theme-toggle__option svg { position: relative; z-index: 1; }
 
 /* Honour the visitor's reduced-motion setting. The page animates floating

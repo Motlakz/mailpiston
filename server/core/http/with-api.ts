@@ -72,6 +72,8 @@ export interface WithApiOptions<TBody> {
   endpoint: string;
   /** Body schema. Omit for routes that take no body. */
   schema?: ZodType<TBody>;
+  /** Overrides `API_MAX_BODY_BYTES` for a route that carries files. */
+  maxBodyBytes?: number;
   /**
    * Allow a signed-in dashboard session in place of an API key.
    * Default true — the dashboard calls the same routes the SDK does.
@@ -134,7 +136,10 @@ export function withApi<TBody = undefined>(
       let body = undefined as TBody;
 
       if (options.schema) {
-        const raw = await readJsonBody(request, env.API_MAX_BODY_BYTES);
+        const raw = await readJsonBody(
+          request,
+          options.maxBodyBytes ?? env.API_MAX_BODY_BYTES,
+        );
         const parsed = options.schema.safeParse(raw);
 
         if (!parsed.success) {

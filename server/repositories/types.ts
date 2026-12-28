@@ -110,6 +110,8 @@ export interface EndpointRepository {
 
   /** Every enabled endpoint bound to an address, for inbound fan-out. */
   listForAddress(addressId: string): Promise<Endpoint[]>;
+  /** Every address → endpoint connection, disabled endpoints included. */
+  listBindings(): Promise<Array<{ addressId: string; endpointId: string }>>;
   bindToAddress(addressId: string, endpointId: string): Promise<void>;
   unbindFromAddress(addressId: string, endpointId: string): Promise<void>;
 
@@ -194,6 +196,8 @@ export interface EmailFilter {
    * "everything this block applies to" is one query.
    */
   sender?: string;
+  /** Free text over sender, recipients, subject, and body. */
+  query?: string;
   limit?: number;
   cursor?: string | null;
 }
@@ -205,10 +209,13 @@ export interface FlaggedMessage {
   createdAt: Date;
 }
 
-/** `prunedAt` is set by retention, never at capture. */
+/**
+ * `prunedAt` is set by retention, never at capture. The id is minted by the
+ * caller, because the stored HTML and the storage key both name it.
+ */
 export type CreateAttachmentData = Omit<
   EmailAttachment,
-  'id' | 'emailId' | 'createdAt' | 'prunedAt'
+  'emailId' | 'createdAt' | 'prunedAt'
 >;
 
 /**
@@ -290,7 +297,7 @@ export interface EmailRepository {
   ): Promise<Email>;
 
   addAttachment(
-    data: Omit<EmailAttachment, 'id' | 'createdAt'>,
+    data: Omit<EmailAttachment, 'id' | 'createdAt'> & { id?: string },
   ): Promise<EmailAttachment>;
   listAttachments(emailId: string): Promise<EmailAttachment[]>;
   findAttachment(id: string): Promise<EmailAttachment | null>;
@@ -380,6 +387,10 @@ export interface MailFilterRepository {
     /** Defaults to `operator`. */
     source?: MailFilterEntry['source'];
   }): Promise<MailFilterEntry>;
+  update(
+    id: string,
+    data: { pattern?: string; note?: string | null },
+  ): Promise<MailFilterEntry>;
   remove(id: string): Promise<void>;
   /** Removes an exact pattern from one list. A no-op when it is not there. */
   removePattern(kind: MailFilterEntry['kind'], pattern: string): Promise<void>;
@@ -401,6 +412,8 @@ export interface ThreadRepository {
     limit?: number;
     cursor?: string | null;
     minMessages?: number;
+    /** Free text over the subject and everyone who wrote or was written to. */
+    query?: string;
   }): Promise<Paginated<ThreadListItem>>;
   touch(id: string, lastMessageAt: Date): Promise<void>;
 }
@@ -434,6 +447,8 @@ export interface EventFilter {
   recipient?: string;
   /** Matches `metadata.endpointId`, which fan-out events all carry. */
   endpointId?: string;
+  /** Free text over the recorded sender, recipient, subject, and reason. */
+  query?: string;
   since?: Date;
   until?: Date;
   limit?: number;
@@ -566,6 +581,7 @@ export interface ApiKeyRepository {
     expiresAt: Date | null;
   }): Promise<ApiKey>;
   list(): Promise<ApiKey[]>;
+  rename(id: string, name: string): Promise<ApiKey>;
   revoke(id: string): Promise<void>;
   /** Physically removes a revoked key. Returns false if it is absent or active. */
   deleteRevoked(id: string): Promise<boolean>;

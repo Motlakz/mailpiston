@@ -167,6 +167,7 @@ beforeEach(async () => {
         filename: 'invoice.pdf',
         contentType: 'application/pdf',
         sizeBytes: 2048,
+        id: 'att_1',
         storageKey: 'attachments/em_fixture/att_1',
       },
     ],

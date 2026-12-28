@@ -1,6 +1,7 @@
-import Link from 'next/link';
+import { IntentLink as Link } from '@/components/layout/intent-link';
 
 import { Icon } from '@/components/icon';
+import { ListSearch } from '@/components/layout/list-search';
 import { EmptyState, PageHeader } from '@/components/layout/page-shell';
 import {
   numberedPageLinks,
@@ -16,6 +17,9 @@ import {
   RecipientList,
   WebhookPanel,
 } from '@/components/mail/endpoint-actions';
+import { EndpointMenu } from '@/components/mail/endpoint-menu';
+import { matchesQuery, singleParam } from '@/lib/list-params';
+import { loadDestinations } from '@/server/mail/routing/connections';
 import { repositoriesFor } from '@/server/repositories';
 import { requireOperatorPage } from '@/server/core/auth';
 
@@ -33,11 +37,18 @@ export default async function EndpointsPage({
   const { tenantId } = await requireOperatorPage();
   const params = await searchParams;
   const repositories = repositoriesFor(tenantId);
-  const [endpoints, addresses, domains] = await Promise.all([
-    repositories.endpoints.list(),
-    repositories.addresses.list(),
-    repositories.domains.list(),
-  ]);
+  const query = singleParam(params.q);
+  const type = singleParam(params.type);
+  const state = singleParam(params.state);
+  const [endpoints, addresses, domains, bindings, destinations] =
+    await Promise.all([
+      repositories.endpoints.list(),
+      repositories.addresses.list(),
+      repositories.domains.list(),
+      repositories.endpoints.listBindings(),
+      loadDestinations(repositories),
+    ]);
+  const emailById = new Map(addresses.map((address) => [address.id, address.email]));
   const readyDomains = domains.filter((domain) => domain.relayEnabled && domain.status === 'verified');
   const pausedDomains = domains.filter((domain) => !domain.relayEnabled || domain.status !== 'verified');
 
@@ -47,14 +58,23 @@ export default async function EndpointsPage({
   }));
 
   const sendable = addresses
-    .filter((address) => address.canSend && address.enabled && address.providerAliasId)
+    .filter((address) => address.enabled)
     .map((address) => ({ id: address.id, email: address.email }));
 
-  // One query per endpoint rather than a join: this page holds a handful of
-  // rows, and the shape stays obvious.
+  const boundTo = new Map<string, string[]>();
+  for (const { addressId, endpointId } of bindings) {
+    boundTo.set(endpointId, [...(boundTo.get(endpointId) ?? []), addressId]);
+  }
+
   const detail = await Promise.all(
     endpoints.map(async (endpoint) => ({
       endpoint,
+      problem: destinations.get(endpoint.id)?.problem ?? null,
+      state: stateOf(
+        endpoint.enabled,
+        destinations.get(endpoint.id)?.problem ?? null,
+        boundTo.get(endpoint.id)?.length ?? 0,
+      ),
       // The URL only. The signing secret was shown once, at creation, and there
       // is deliberately no path that reads it back.
       webhookUrl:
@@ -77,27 +97,27 @@ export default async function EndpointsPage({
           enabled: recipient.enabled,
         }),
       ),
-      bound: (
-        await Promise.all(
-          addresses.map(async (address) => ({
-            id: address.id,
-            endpoints: await repositories.endpoints.listForAddress(address.id),
-          })),
-        )
-      )
-        .filter((row) => row.endpoints.some((bound) => bound.id === endpoint.id))
-        .map((row) => row.id),
+      bound: boundTo.get(endpoint.id) ?? [],
     })),
   );
 
-  const managedDomainNames = new Set(domains.map((domain) => domain.name.toLowerCase()));
-  const live = detail.filter(({ endpoint, recipients, bound }) =>
-    isEndpointLive({ endpoint, recipients, bound, managedDomainNames }),
-  ).length;
+  const matching = detail.filter(
+    (item) =>
+      (!type || (type === 'webhook') === (item.endpoint.type === 'webhook')) &&
+      (!state || item.state === state) &&
+      matchesQuery(
+        query,
+        item.endpoint.name,
+        item.webhookUrl,
+        ...item.recipients.map((recipient) => recipient.email),
+        ...item.bound.map((id) => emailById.get(id)),
+      ),
+  );
+  const live = detail.filter((item) => item.state === 'live').length;
   const routes = detail.reduce((count, item) => count + item.bound.length, 0);
-  const totalPages = Math.max(1, Math.ceil(detail.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(matching.length / PAGE_SIZE));
   const currentPage = Math.min(pageNumber(params.page), totalPages);
-  const visibleDetail = detail.slice(
+  const visibleDetail = matching.slice(
     (currentPage - 1) * PAGE_SIZE,
     currentPage * PAGE_SIZE,
   );
@@ -114,6 +134,32 @@ export default async function EndpointsPage({
         title="Endpoints"
         description="An endpoint is where a message goes after MailPiston stores it — your application over a signed webhook, or a mailbox you already read."
         actions={<AddEndpointForm />}
+        toolbar={
+          <ListSearch
+            placeholder="Search names, webhook URLs, inboxes, or addresses"
+            filters={[
+              {
+                param: 'type',
+                label: 'Type',
+                all: 'All types',
+                options: [
+                  { value: 'webhook', label: 'App webhooks' },
+                  { value: 'inbox', label: 'Inboxes' },
+                ],
+              },
+              {
+                param: 'state',
+                label: 'State',
+                all: 'Any state',
+                options: [
+                  { value: 'live', label: 'Live' },
+                  { value: 'attention', label: 'Needs attention' },
+                  { value: 'off', label: 'Turned off' },
+                ],
+              },
+            ]}
+          />
+        }
       />
 
       <section className="endpoint-summary" aria-label="Endpoint readiness">
@@ -193,9 +239,15 @@ export default async function EndpointsPage({
           >
             <AddEndpointForm />
           </EmptyState>
+        ) : matching.length === 0 ? (
+          <EmptyState
+            icon="endpoints"
+            title="Nothing matches"
+            description="Try another search, or clear the filters."
+          />
         ) : (
           <div className="flex flex-col gap-4">
-            {visibleDetail.map(({ endpoint, recipients, bound, webhookUrl, deliveries }) => (
+            {visibleDetail.map(({ endpoint, recipients, bound, webhookUrl, deliveries, problem, state: current }) => (
               <section
                 key={endpoint.id}
                 className="endpoint-card"
@@ -210,27 +262,22 @@ export default async function EndpointsPage({
                     </span>
                     <div>
                       <h2>{endpoint.name}</h2>
-                      <p>{readinessOf({ endpoint, recipients, bound, managedDomainNames })}</p>
+                      <p>{readinessOf(problem, bound.length)}</p>
                     </div>
                   </div>
 
                   <div className="endpoint-card__tags">
                     <StatusDot
-                      status={
-                        isEndpointLive({ endpoint, recipients, bound, managedDomainNames })
-                          ? 'verified'
-                          : 'pending'
-                      }
-                      label={
-                        isEndpointLive({ endpoint, recipients, bound, managedDomainNames })
-                          ? 'Live'
-                          : 'Needs setup'
-                      }
+                      status={current === 'live' ? 'verified' : current === 'off' ? 'disabled' : 'pending'}
+                      label={current === 'live' ? 'Live' : current === 'off' ? 'Turned off' : 'Needs attention'}
                     />
                     <span className="endpoint-tag">{TYPE_LABEL[endpoint.type]}</span>
-                    {!endpoint.enabled ? (
-                      <span className="endpoint-tag endpoint-tag--off">Disabled</span>
-                    ) : null}
+                    <EndpointMenu
+                      endpointId={endpoint.id}
+                      name={endpoint.name}
+                      enabled={endpoint.enabled}
+                      connected={bound.length}
+                    />
                   </div>
                 </header>
 
@@ -291,66 +338,28 @@ export default async function EndpointsPage({
 }
 
 const TYPE_LABEL: Record<string, string> = {
-  webhook: 'Webhook',
-  email: 'Mailbox',
-  email_group: 'Mailbox group',
+  webhook: 'App webhook',
+  email: 'Inbox',
+  email_group: 'Group of inboxes',
 };
 
-function isEndpointLive({
-  endpoint,
-  recipients,
-  bound,
-  managedDomainNames,
-}: {
-  endpoint: { type: string; enabled: boolean };
-  recipients: Array<{ email: string; verified: boolean; enabled: boolean }>;
-  bound: string[];
-  managedDomainNames: Set<string>;
-}): boolean {
-  if (!endpoint.enabled || bound.length === 0) return false;
-  if (endpoint.type === 'webhook') return true;
-  return recipients.some((recipient) => isForwardableRecipient(recipient, managedDomainNames));
+function stateOf(enabled: boolean, problem: string | null, bound: number) {
+  if (!enabled) return 'off';
+  return problem === null && bound > 0 ? 'live' : 'attention';
 }
 
-function isForwardableRecipient(
-  recipient: { email: string; verified: boolean; enabled: boolean },
-  managedDomainNames: Set<string>,
-): boolean {
-  const domain = recipient.email.split('@').at(-1)?.trim().toLowerCase();
-  return recipient.verified && recipient.enabled && domain !== undefined && domain.length > 0 &&
-    !managedDomainNames.has(domain);
-}
+const PROBLEM_HELP: Record<string, string> = {
+  'Turned off': 'Turned off. Nothing is delivered here.',
+  'No URL set': 'Add the URL your app listens on.',
+  'Last delivery failed': 'Your app did not accept the last delivery. See recent deliveries below.',
+  'No inbox added': 'Add the inbox you want this mail sent to.',
+  'Inbox not verified': 'Waiting for an inbox to be verified.',
+  'Leads to no real inbox':
+    'The inbox here is one of your MailPiston addresses, and it has no real inbox connected. Connect that address to the inbox you read.',
+};
 
-/** Describes the delivery state, including legacy recipients that would loop. */
-function readinessOf({
-  endpoint,
-  recipients,
-  bound,
-  managedDomainNames,
-}: {
-  endpoint: { type: string; enabled: boolean };
-  recipients: Array<{ email: string; verified: boolean; enabled: boolean }>;
-  bound: string[];
-  managedDomainNames: Set<string>;
-}): string {
-  if (!endpoint.enabled) return 'Disabled — nothing is delivered here.';
-
-  if (endpoint.type !== 'webhook') {
-    if (recipients.length === 0) return 'Add a mailbox to forward to.';
-    if (recipients.some((recipient) =>
-      recipient.verified && recipient.enabled &&
-      managedDomainNames.has(recipient.email.split('@').at(-1)?.trim().toLowerCase() ?? ''),
-    )) {
-      return 'A destination uses a MailPiston-managed domain and is blocked to prevent a loop. Replace it with an external inbox.';
-    }
-    if (!recipients.some((recipient) => isForwardableRecipient(recipient, managedDomainNames))) {
-      return 'Waiting on an enabled, verified external mailbox.';
-    }
-  }
-
-  if (bound.length === 0) {
-    return 'Not connected to an address yet, so nothing reaches it.';
-  }
-
-  return `Live — delivering mail from ${bound.length} address${bound.length === 1 ? '' : 'es'}.`;
+function readinessOf(problem: string | null, bound: number): string {
+  if (problem) return PROBLEM_HELP[problem] ?? problem;
+  if (bound === 0) return 'Not connected to an address yet, so nothing reaches it.';
+  return `Delivering mail from ${bound} address${bound === 1 ? '' : 'es'}.`;
 }

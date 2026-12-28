@@ -1,6 +1,21 @@
+import { NextResponse } from 'next/server';
+
 import { withApi } from '@/server/core/http';
 import { ConflictError } from '@/server/core/errors';
+import { updateApiKeySchema } from '@/server/core/validation';
 import { repositoriesFor } from '@/server/repositories';
+
+export const PATCH = withApi(
+  async ({ params, body, tenantId }) =>
+    NextResponse.json({
+      data: await repositoriesFor(tenantId).apiKeys.rename(params.id, body.name),
+    }),
+  {
+    endpoint: '/v1/api-keys',
+    schema: updateApiKeySchema,
+    audit: { action: 'api_key.rename', resourceType: 'api_key' },
+  },
+);
 
 /**
  * Revokes an active key, or removes it after revocation when `remove=true`.

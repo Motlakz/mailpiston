@@ -12,6 +12,8 @@ import type {
   EventRepository,
 } from '@/server/repositories/types';
 
+import { containsPattern } from './search';
+
 type EventRow = typeof mailEvents.$inferSelect;
 
 const DEFAULT_LIMIT = 50;
@@ -66,6 +68,7 @@ export class NeonEventRepository implements EventRepository {
           filter.endpointId
             ? sql`${mailEvents.metadata}->>'endpointId' = ${filter.endpointId}`
             : undefined,
+          filter.query?.trim() ? metadataMatches(filter.query) : undefined,
           filter.since ? gte(mailEvents.occurredAt, filter.since) : undefined,
           filter.until ? lte(mailEvents.occurredAt, filter.until) : undefined,
           // Composite keyset. Several events for one message are written inside
@@ -112,6 +115,18 @@ function addressCondition(filter: EventFilter) {
     owned,
     sql`lower(${mailEvents.metadata}->>'recipient') = ${filter.recipient.toLowerCase()}`,
   );
+}
+
+function metadataMatches(query: string) {
+  const pattern = containsPattern(query);
+  return sql`concat_ws(' ',
+    ${mailEvents.metadata}->>'recipient',
+    ${mailEvents.metadata}->>'from',
+    ${mailEvents.metadata}->>'to',
+    ${mailEvents.metadata}->>'subject',
+    ${mailEvents.metadata}->>'reason',
+    ${mailEvents.metadata}->>'error'
+  ) ilike ${pattern}`;
 }
 
 function toEvent(row: EventRow): MailEvent {

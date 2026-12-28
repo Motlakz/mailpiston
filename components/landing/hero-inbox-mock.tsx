@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Archive02Icon,
@@ -79,12 +78,13 @@ export function HeroInboxMock() {
   const [selectedId, setSelectedId] = useState<(typeof conversations)[number]["id"]>(conversations[0].id);
   const [draft, setDraft] = useState<string>(conversations[0].draft);
   const [queued, setQueued] = useState(false);
-  const reduceMotion = useReducedMotion();
+  const [touched, setTouched] = useState(false);
   const selected = conversations.find((item) => item.id === selectedId) ?? conversations[0];
 
   function selectConversation(id: (typeof conversations)[number]["id"]) {
     const next = conversations.find((item) => item.id === id) ?? conversations[0];
     setSelectedId(id);
+    setTouched(true);
     setDraft(next.draft);
     setQueued(false);
   }
@@ -95,7 +95,7 @@ export function HeroInboxMock() {
   }
 
   return (
-    <div className="mail-app" aria-label="Interactive MailPiston inbox preview">
+    <div className="mail-app" role="group" aria-label="Interactive MailPiston inbox preview">
       <div className="mail-app__browser">
         <span className="window-dots" aria-hidden="true"><i /><i /><i /></span>
         <div className="browser-address"><ShieldKeyIconView /> mailpiston.com/inbox</div>
@@ -181,15 +181,7 @@ export function HeroInboxMock() {
             </div>
           </div>
 
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              className="detail-content"
-              key={selected.id}
-              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 5 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -5 }}
-              transition={{ duration: reduceMotion ? 0 : .18 }}
-            >
+            <div className={touched ? "detail-content swap-in" : "detail-content"} key={selected.id}>
               <div className="detail-title">
                 <div><span className="detail-status"><i /> Open</span><h2>{selected.subject}</h2></div>
                 <span className="detail-label">{selected.label}</span>
@@ -224,20 +216,17 @@ export function HeroInboxMock() {
                   <button className="send-button" onClick={queueReply} type="button">Send reply <HugeiconsIcon icon={ArrowUpRight01Icon} size={13} /></button>
                 </div>
               </div>
-            </motion.div>
-          </AnimatePresence>
+            </div>
         </section>
       </div>
 
-      <AnimatePresence>
         {queued && (
-          <motion.div className="send-toast" initial={{ opacity: 0, y: 8, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0 }}>
+          <div className="send-toast swap-in" role="status">
             <HugeiconsIcon icon={CheckmarkCircle02Icon} size={17} />
             <span><strong>Reply queued</strong><small>Sending from {selected.address}</small></span>
             <button type="button" onClick={() => setQueued(false)}>Dismiss</button>
-          </motion.div>
+          </div>
         )}
-      </AnimatePresence>
     </div>
   );
 }

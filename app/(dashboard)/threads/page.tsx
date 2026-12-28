@@ -1,6 +1,6 @@
-import Link from 'next/link';
+import { IntentLink as Link } from '@/components/layout/intent-link';
 
-import { NavTabs } from '@/components/layout/nav-tabs';
+import { ListSearch } from '@/components/layout/list-search';
 import { EmptyState, PageHeader } from '@/components/layout/page-shell';
 import {
   cursorPageLinks,
@@ -9,6 +9,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { formatWhen } from '@/lib/format';
+import { singleParam } from '@/lib/list-params';
 import { repositoriesFor } from '@/server/repositories';
 import { requireOperatorPage } from '@/server/core/auth';
 
@@ -34,13 +35,14 @@ export default async function ThreadsPage({
   const { tenantId } = await requireOperatorPage();
   const repositories = repositoriesFor(tenantId);
   const params = await searchParams;
-  const raw = Array.isArray(params.show) ? params.show[0] : params.show;
-  const cursor = Array.isArray(params.cursor) ? params.cursor[0] : params.cursor;
-  const showAll = raw === 'all';
+  const cursor = singleParam(params.cursor);
+  const query = singleParam(params.q);
+  const showAll = singleParam(params.show) === 'all';
 
   const { items, nextCursor } = await repositories.threads.list({
     limit: 50,
-    cursor: cursor || undefined,
+    cursor,
+    query,
     minMessages: showAll ? 1 : 2,
   });
   const pagination = cursorPageLinks({
@@ -55,15 +57,14 @@ export default async function ThreadsPage({
         title="Threads"
         description="Conversations with a reply in them, resolved from In-Reply-To and References headers."
         toolbar={
-          <NavTabs
-            aria-label="Filter conversations"
-            active={showAll ? 'all' : 'conversations'}
-            tabs={[
-              { key: 'conversations', label: 'Conversations', href: '/threads' },
+          <ListSearch
+            placeholder="Search by subject or person"
+            filters={[
               {
-                key: 'all',
-                label: 'Including single messages',
-                href: '/threads?show=all',
+                param: 'show',
+                label: 'Show',
+                all: 'With a reply',
+                options: [{ value: 'all', label: 'Including single messages' }],
               },
             ]}
           />
@@ -73,9 +74,13 @@ export default async function ThreadsPage({
       {items.length === 0 ? (
         <EmptyState
           icon="threads"
-          title={showAll ? 'No threads yet' : 'No conversations yet'}
+          title={query ? 'Nothing matches' : showAll ? 'No threads yet' : 'No conversations yet'}
           description={
-            showAll
+            query
+              ? showAll
+                ? 'Try another search, or clear the filters.'
+                : 'Try another search, or include single messages to look through mail nobody has replied to.'
+              : showAll
               ? 'Thread resolution runs on headers only. A subject-and-participant fallback is deliberately not shipped: wrongly merging two customers’ threads is a data-leak-shaped bug.'
               : 'A conversation appears here once somebody replies. Everything received so far is a first message, and all of it is on Mail.'
           }

@@ -3,7 +3,9 @@ import 'server-only';
 import { ConflictError, NotFoundError, ValidationError } from '@/server/core/errors';
 import type { AddressWithDomain, Email } from '@/server/core/types';
 import { formatSender, parseSender } from '@/server/core/validation/sender';
-import type { MailProvider } from '@/server/providers/types';
+import type { AttachmentStore } from '@/server/mail/attachments/attachment-store';
+import { identifyAttachments } from '@/server/mail/attachments/inline-images';
+import type { MailProvider, OutboundAttachment } from '@/server/providers/types';
 import type { EgressBudget } from './egress-budget';
 import type {
   AddressRepository,
@@ -30,8 +32,10 @@ import type {
  *
  * Sending requires a *concrete* provider alias. Forward Email will not
  * authorise a `From:` for an address that only exists behind a domain
- * catch-all (roadmap §5.6), so an inbound-only address is refused here rather
- * than at the provider, where the error would be someone else's vocabulary.
+ * catch-all (roadmap §5.6). That is the provider's bookkeeping, not a decision
+ * the caller made, so an enabled address without an alias is given one on its
+ * first send. Refusing instead meant a product's transactional mail failed with
+ * a 400 about catch-alls that the product could do nothing about.
  */
 export interface SendInput {
   /**
@@ -46,11 +50,13 @@ export interface SendInput {
   subject: string;
   text?: string;
   html?: string;
+  attachments?: OutboundAttachment[];
 }
 
 export interface ReplyInput {
   text?: string;
   html?: string;
+  attachments?: OutboundAttachment[];
   /** Defaults to the sender of the message being answered. */
   to?: string[];
   cc?: string[];
@@ -78,6 +84,12 @@ export class OutboundService {
     private readonly egressBudget: EgressBudget = {
       async reserve() {},
     },
+    /** Gives an address the provider alias that authorises it as a `From:`. */
+    private readonly senders?: {
+      ensureSendable(addressId: string): Promise<unknown>;
+    },
+    /** Keeps our own copy of what was attached, for the thread view. */
+    private readonly files?: Pick<AttachmentStore, 'save'>,
   ) {}
 
   async send(input: SendInput): Promise<Email> {
@@ -111,7 +123,7 @@ export class OutboundService {
       html: input.html ?? null,
       inReplyTo: null,
       references: [],
-    });
+    }, input.attachments);
 
     return this.dispatch(queued, () =>
       this.provider.send({
@@ -122,6 +134,7 @@ export class OutboundService {
         subject: input.subject,
         text: input.text,
         html: input.html,
+        attachments: input.attachments,
       }),
     );
   }
@@ -178,7 +191,7 @@ export class OutboundService {
       html: input.html ?? null,
       inReplyTo: parentId,
       references,
-    });
+    }, input.attachments);
 
     const sent = await this.dispatch(queued, () =>
       this.provider.reply({
@@ -188,6 +201,7 @@ export class OutboundService {
         subject,
         text: input.text,
         html: input.html,
+        attachments: input.attachments,
         inReplyTo: parentId ?? '',
         references,
       }),
@@ -318,13 +332,17 @@ export class OutboundService {
       throw new ConflictError(`Address ${address.email} is disabled`);
     }
 
-    if (!address.canSend || !address.providerAliasId) {
-      throw new ValidationError(
-        `Address ${address.email} is inbound-only. Sending needs a concrete provider alias, which a domain catch-all does not give it.`,
+    if (address.canSend && address.providerAliasId) return address;
+
+    if (!this.senders) {
+      throw new ConflictError(
+        `Address ${address.email} is not set up for sending yet. Turn on sending for it on the Addresses page.`,
       );
     }
 
-    return address;
+    await this.senders.ensureSendable(address.id);
+
+    return (await this.addresses.findByIdWithDomain(address.id)) ?? address;
   }
 
   private async queue(data: {
@@ -338,13 +356,18 @@ export class OutboundService {
     html: string | null;
     inReplyTo: string | null;
     references: string[];
-  }): Promise<Email> {
+  }, attachments: OutboundAttachment[] = []): Promise<Email> {
     if (!data.text && !data.html) {
       throw new ValidationError('A message needs a text or HTML body');
     }
 
+    const body = identifyAttachments(data.html, attachments);
+    // Only a message whose files we keep should point at our ids for them.
+    const keep = attachments.length > 0 && this.files !== undefined;
+
     const email = await this.emails.create({
       ...data,
+      html: keep ? body.html : data.html,
       providerMessageId: null,
       messageId: null,
       // Inbound dedupe only; there is no provider delivery to replay here.
@@ -361,6 +384,18 @@ export class OutboundService {
       type: 'email.queued',
       metadata: { to: data.to, cc: data.cc, subject: data.subject },
     });
+
+    if (keep) {
+      try {
+        for (const file of await this.files!.save(email.id, body.attachments)) {
+          await this.emails.addAttachment({ ...file, emailId: email.id, prunedAt: null });
+        }
+      } catch (error) {
+        // The recipient's copy is the one that matters. A bucket outage costs
+        // us the record of the file, not the customer their mail.
+        console.error('Could not keep a copy of sent attachments', email.id, error);
+      }
+    }
 
     return email;
   }

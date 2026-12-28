@@ -52,6 +52,7 @@ async function capture(daysAgo: number, id = `em_${daysAgo}`) {
     attachments: [
       {
         filename: 'invoice.pdf',
+        id: `att_${id}`,
         contentType: 'application/pdf',
         sizeBytes: 9,
         storageKey: attachmentKey(id, 'att'),

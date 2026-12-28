@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import { IntentLink as Link } from '@/components/layout/intent-link';
 
 import { Icon } from '@/components/icon';
 import { PageHeader } from '@/components/layout/page-shell';
@@ -20,13 +20,14 @@ export const metadata = { title: 'Overview · MailPiston' };
 export default async function OverviewPage() {
   const { tenantId } = await requireOperatorPage();
   const repositories = repositoriesFor(tenantId);
-  const [domains, addresses] = await Promise.all([
+  const [domains, addresses, bindings] = await Promise.all([
     repositories.domains.list(),
     repositories.addresses.list(),
+    repositories.endpoints.listBindings(),
   ]);
 
   const verified = domains.filter((domain) => domain.status === 'verified').length;
-  const sendCapable = addresses.filter((address) => address.canSend).length;
+  const connected = new Set(bindings.map((binding) => binding.addressId)).size;
 
   return (
     <>
@@ -46,10 +47,10 @@ export default async function OverviewPage() {
           tone="pink"
         />
         <Stat
-          label="Send-capable"
-          value={sendCapable}
-          href="/addresses"
-          icon="sent"
+          label="Connected addresses"
+          value={connected}
+          href="/connections"
+          icon="connections"
           tone="orange"
         />
       </div>
@@ -69,7 +70,7 @@ export default async function OverviewPage() {
           <div className="overview-route-stage" aria-label="Mail routing architecture">
             <RouteNode icon="domains" overline="Public edge" value={`${domains.length} ${domains.length === 1 ? 'domain' : 'domains'}`} className="overview-route-node--domain" />
             <RouteNode icon="overview" overline="Control plane" value="MailPiston" className="overview-route-node--core" />
-            <RouteNode icon="addresses" overline="Reply identities" value={`${sendCapable} send-capable`} className="overview-route-node--address" />
+            <RouteNode icon="addresses" overline="Apps and inboxes" value={`${connected} connected`} className="overview-route-node--address" />
             <i className="overview-route-line overview-route-line--one" aria-hidden="true" />
             <i className="overview-route-line overview-route-line--two" aria-hidden="true" />
           </div>
@@ -81,7 +82,8 @@ export default async function OverviewPage() {
           <ol>
             <ReadinessItem complete={domains.length > 0} label="Add a domain" href="/domains" />
             <ReadinessItem complete={verified > 0} label="Publish and verify DNS" href="/domains" />
-            <ReadinessItem complete={sendCapable > 0} label="Create a sending identity" href="/addresses" />
+            <ReadinessItem complete={addresses.length > 0} label="Create an address" href="/addresses" />
+            <ReadinessItem complete={connected > 0} label="Connect it to an app or inbox" href="/connections" />
           </ol>
           <Link href="/mail" className="overview-mail-link">Open the mail workspace <span aria-hidden="true">→</span></Link>
         </Card>
@@ -100,7 +102,7 @@ function Stat({
   label: string;
   value: number;
   href: string;
-  icon: 'domains' | 'verified' | 'addresses' | 'sent';
+  icon: 'domains' | 'verified' | 'addresses' | 'connections';
   tone: 'blue' | 'green' | 'pink' | 'orange';
 }) {
   return (

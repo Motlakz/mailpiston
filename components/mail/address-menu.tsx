@@ -68,25 +68,23 @@ export function AddressMenu({
         <DropdownMenuContent align="end" className="w-60">
           <DropdownMenuItem onClick={() => patch({ enabled: !enabled })}>
             <Icon name={enabled ? 'close' : 'verified'} size={13} />
-            {enabled ? 'Disable' : 'Enable'}
+            {enabled ? 'Turn off' : 'Turn on'}
           </DropdownMenuItem>
 
           {canSend ? null : (
             <DropdownMenuItem
               onClick={() =>
                 ask({
-                  title: `Enable sending for ${email}?`,
-                  // Not a flag flip: it creates a concrete alias at the
-                  // provider, which is what authorises the From: header.
+                  title: `Set up sending for ${email}?`,
                   description:
-                    'This creates a dedicated alias at the provider, which is what lets mail be sent as this address. The address keeps receiving exactly as it does now.',
-                  confirmLabel: 'Enable sending',
+                    'This happens by itself the first time you send. Doing it now means that first message does not wait for it. The address keeps receiving as it does today.',
+                  confirmLabel: 'Set up sending',
                   onConfirm: () => patch({ canSend: true }),
                 })
               }
             >
               <Icon name="sent" size={13} />
-              Enable sending
+              Set up sending now
             </DropdownMenuItem>
           )}
 
@@ -98,7 +96,7 @@ export function AddressMenu({
               ask({
                 title: `Delete ${email}?`,
                 description:
-                  'This removes the provider alias as well, so mail sent to this address will stop arriving. Messages already received are kept. Disabling it instead is reversible.',
+                  'This removes the provider alias as well, so mail sent to this address will stop arriving. Messages already received are kept. Turning it off instead is reversible.',
                 confirmLabel: 'Delete address',
                 destructive: true,
                 onConfirm: async () => {

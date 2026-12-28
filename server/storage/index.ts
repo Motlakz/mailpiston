@@ -7,6 +7,7 @@ import { r2StorageFromEnv } from './r2-storage';
 import type { Storage } from './types';
 
 export * from './types';
+export { attachmentDisposition } from './content-disposition';
 export { LocalStorage } from './local-storage';
 export { R2Storage } from './r2-storage';
 

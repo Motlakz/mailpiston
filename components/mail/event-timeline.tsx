@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import { IntentLink as Link } from '@/components/layout/intent-link';
 
 import { Icon, type IconName } from '@/components/icon';
 import type { MailEvent } from '@/server/core/types';

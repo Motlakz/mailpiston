@@ -24,7 +24,10 @@ export function proxy(request: NextRequest) {
   if (hasSessionCookie) return NextResponse.next();
 
   const signIn = new URL('/sign-in', request.url);
-  signIn.searchParams.set('next', request.nextUrl.pathname);
+  signIn.searchParams.set(
+    'next',
+    `${request.nextUrl.pathname}${request.nextUrl.search}`,
+  );
 
   return NextResponse.redirect(signIn);
 }
@@ -36,10 +39,13 @@ export const config = {
    */
   matcher: [
     '/overview/:path*',
+    '/mail/:path*',
+    '/docs/:path*',
     '/inbox/:path*',
     '/sent/:path*',
     '/threads/:path*',
     '/logs/:path*',
+    '/connections/:path*',
     '/domains/:path*',
     '/addresses/:path*',
     '/endpoints/:path*',

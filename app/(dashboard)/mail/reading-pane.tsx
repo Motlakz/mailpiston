@@ -1,18 +1,20 @@
 import Link from 'next/link';
 
 import { Icon } from '@/components/icon';
+import { AttachmentList } from '@/components/mail/attachment-list';
 import { EmailBody } from '@/components/mail/email-body';
 import { ReplyForm } from '@/components/mail/compose';
 import { MessageActions } from '@/components/mail/message-actions';
 import { SenderActions } from '@/components/mail/sender-actions';
 import { StatusBadge } from '@/components/ui/status-badge';
-import { formatBytes } from '@/lib/format';
 import { autoBlockLabel, reasonsFor } from '@/lib/spam-reasons';
 import {
   senderStandingFor,
   withAutoBlock,
 } from '@/server/mail/filtering/sender-policy-service';
+import { displayBody } from '@/server/mail/attachments/display-body';
 import { repositoriesFor } from '@/server/repositories';
+import { getStorage } from '@/server/storage';
 
 export async function ReadingPane({
   emailId,
@@ -46,6 +48,7 @@ export async function ReadingPane({
       : null,
     repositories.mailFilters.lists(),
   ]);
+  const { files, ...body } = await displayBody(email, attachments, getStorage);
   const outbound = email.direction === 'outbound';
   const flagged = email.spamVerdict !== 'clean';
   const sender = senderStandingFor(email.from, lists);
@@ -59,7 +62,8 @@ export async function ReadingPane({
       <header className="reading-pane__head">
         <div className="reading-pane__toolbar">
           <span className="reading-pane__crumbs">
-            {outbound ? 'Sent' : 'Received'}
+            {outbound ? 'Outbound · sent from ' : 'Inbound · received at '}
+            {deliveredAddress?.email ?? 'a deleted address'}
           </span>
 
           <div className="reading-pane__tools">
@@ -91,9 +95,6 @@ export async function ReadingPane({
           </span>
           <span>
             <strong>{email.from}</strong>
-            {!outbound ? (
-              <small>delivered to {deliveredAddress?.email ?? 'unknown address'}</small>
-            ) : null}
             <small>
               to {email.to.join(', ') || '—'}
               {email.cc.length > 0 ? ` · cc ${email.cc.join(', ')}` : null}
@@ -139,25 +140,9 @@ export async function ReadingPane({
           </div>
         ) : null}
 
-        <EmailBody html={email.html} text={email.text} />
+        <EmailBody id={email.id} {...body} />
 
-        {attachments.length > 0 ? (
-          <section className="reading-pane__attachments">
-            <h3>Attachments ({attachments.length})</h3>
-            <ul>
-              {attachments.map((attachment) => (
-                <li key={attachment.id}>
-                  <Icon name="attachment" size={13} />
-                  <span>{attachment.filename}</span>
-                  <small>{formatBytes(attachment.sizeBytes)}</small>
-                  <a href={`/api/v1/attachments/${attachment.id}/download`}>
-                    Download
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ) : null}
+        <AttachmentList files={files} />
 
         {!outbound && !email.deletedAt && email.spamVerdict !== 'spam' ? (
           <ReplyForm emailId={email.id} />

@@ -323,6 +323,25 @@ describe('AddressService', () => {
     expect(await provider.listAliases('fixture-domain.test')).toHaveLength(2);
   });
 
+  it('survives two first sends racing to create the same alias', async () => {
+    const domain = await verifiedDomain('fixture-domain.test', true);
+    const address = await addresses.create({
+      domainId: domain.id,
+      localPart: 'no-reply',
+      canSend: false,
+      enabled: true,
+    });
+
+    const [first, second] = await Promise.all([
+      addresses.ensureSendable(address.id),
+      addresses.ensureSendable(address.id),
+    ]);
+
+    expect(first.canSend).toBe(true);
+    expect(second.providerAliasId).toBe(first.providerAliasId);
+    expect(await provider.listAliases('fixture-domain.test')).toHaveLength(2);
+  });
+
   it('adopts an existing provider alias when sending is turned on later', async () => {
     const domain = await verifiedDomain('fixture-domain.test', true);
 

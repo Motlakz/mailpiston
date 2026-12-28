@@ -1,8 +1,7 @@
 'use client';
 
-import { motion } from 'framer-motion';
 import Image from 'next/image';
-import Link from 'next/link';
+import { IntentLink as Link } from './intent-link';
 import { usePathname } from 'next/navigation';
 
 import { Icon } from '@/components/icon';
@@ -16,7 +15,7 @@ import {
 import { usePersistedFlag } from '@/hooks/use-persisted-flag';
 import { cn } from '@/lib/utils';
 import { BrandWordmark } from '@/components/site/brand';
-import mark from '@/public/mailpistonlogo-2.png';
+import mark from '@/public/mailpiston-mark.svg';
 
 import { NAV_ITEMS, type NavItem } from './nav';
 
@@ -69,7 +68,7 @@ export function Sidebar() {
     <nav data-slot="sidebar" aria-label="Dashboard">
       <div className="sidebar-head">
         <Link href="/overview" className="sidebar-brand" aria-label="Overview">
-          <Image src={mark} alt="" aria-hidden className="brand-mark" priority />
+          <Image src={mark} alt="" aria-hidden className="brand-mark" unoptimized loading="eager" />
           {/* Hidden by CSS on the collapsed rail, where only the mark fits. */}
           <BrandWordmark />
         </Link>
@@ -86,13 +85,9 @@ export function Sidebar() {
               />
             }
           >
-            <motion.span
-              animate={{ rotate: collapsed ? 180 : 0 }}
-              transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-              className="flex"
-            >
+            <span className={cn('flex transition-transform duration-200', collapsed && 'rotate-180')}>
               <Icon name="panelLeft" size={15} />
-            </motion.span>
+            </span>
           </TooltipTrigger>
           <TooltipContent side="right">
             {collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -158,11 +153,7 @@ function SidebarLink({
         }
       >
         {active ? (
-          <motion.span
-            layoutId="sidebar-active"
-            className="absolute inset-0 rounded-md bg-secondary"
-            transition={{ type: 'spring', stiffness: 420, damping: 36 }}
-          />
+          <span className="sidebar-active absolute inset-0 rounded-md bg-secondary" />
         ) : null}
 
         <Icon name={item.icon} size={15} className="relative z-10 shrink-0" />
