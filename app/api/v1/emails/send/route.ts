@@ -16,6 +16,8 @@ export const POST = withApi<SendEmailInput>(
   {
     endpoint: '/v1/emails/send',
     schema: sendEmailSchema,
+    // 18 MB of files is 24 MB of base64, plus the text and HTML.
+    maxBodyBytes: 26_500_000,
     idempotency: true,
   },
 );

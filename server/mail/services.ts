@@ -7,6 +7,7 @@ import { inngestRetryScheduler } from '@/server/jobs/inngest-scheduler';
 import { mailProviderRegistry } from '@/server/providers/registry';
 import { assertWithinSendLimit } from '@/server/core/tenancy/limits';
 import { repositoriesFor } from '@/server/repositories';
+import { AttachmentStore } from '@/server/mail/attachments/attachment-store';
 import { getStorage } from '@/server/storage';
 
 import { AddressService } from './addresses/address-service';
@@ -65,6 +66,8 @@ export function servicesFor(tenantId: string): MailServices {
   const repositories = repositoriesFor(tenantId);
   const provider = () => mailProviderRegistry.forTenant(tenantId);
   const egressBudget = egressBudgetFor(tenantId);
+  // Lazy: only a message with files ever reaches object storage.
+  const files = new AttachmentStore(repositories.emails, getStorage);
 
   let domains: DomainService | undefined;
   let addresses: AddressService | undefined;
@@ -103,6 +106,7 @@ export function servicesFor(tenantId: string): MailServices {
         egressBudget,
         // Deferred so building the outbound service does not build this one.
         { ensureSendable: (id) => bundle.addresses().ensureSendable(id) },
+        files,
       )),
 
     forwarding: () =>
@@ -115,6 +119,7 @@ export function servicesFor(tenantId: string): MailServices {
         repositories.domains,
         repositories.addresses,
         egressBudget,
+        files,
       )),
 
     relay: () =>

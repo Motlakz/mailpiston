@@ -1,3 +1,9 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+
+import { Button } from '@/components/ui/button';
+
 /**
  * Renders an inbound message body.
  *
@@ -5,24 +11,43 @@
  * `dangerouslySetInnerHTML` — that would run scripts on our origin, with our
  * session cookie. It goes into an iframe with two independent defences:
  *
- *  - **`sandbox` with no allow-tokens.** No scripts, no forms, no navigation,
- *    and — crucially — no `allow-same-origin`, so the frame gets an opaque
- *    origin and cannot read anything of ours even if it finds a way to run.
+ *  - **`sandbox` without scripts, forms or `allow-same-origin`.** The frame gets
+ *    an opaque origin and cannot read anything of ours even if it finds a way to
+ *    run. The two popup tokens are what let a link open: always in a new tab,
+ *    never over the dashboard, and with no handle back to it.
  *  - **A CSP inside the document.** `default-src 'none'` blocks remote images,
  *    which is not primarily an XSS control: a remote `<img>` in an email is a
  *    tracking pixel, and loading it tells the sender when the operator opened
- *    the message and roughly where from. Inline styles and `data:` images
- *    survive, which is what makes most newsletters still look right.
+ *    the message and roughly where from. So they wait for a click. Pictures that
+ *    travelled inside the message have nothing to report and always show.
  *
  * The two are deliberately redundant. Either alone would be defensible; a mail
  * client is the wrong place to find out which one had the gap.
  */
-const CSP = [
-  "default-src 'none'",
-  "img-src data:",
-  "style-src 'unsafe-inline'",
-  "font-src data:",
-].join('; ');
+function contentPolicy(imageOrigin: string | null, remote: boolean): string {
+  const images = remote ? 'data: https: http:' : `data: ${imageOrigin ?? ''}`;
+
+  return [
+    "default-src 'none'",
+    `img-src ${images.trim()}`,
+    "style-src 'unsafe-inline'",
+    'font-src data:',
+  ].join('; ');
+}
+
+const REMOTE_IMAGE =
+  /(?:\s(?:src|srcset|background|poster)\s*=\s*["']?\s*|url\(\s*["']?)(?:https?:)?\/\//i;
+
+function hasRemoteImages(html: string, imageOrigin: string | null): boolean {
+  return REMOTE_IMAGE.test(imageOrigin ? html.replaceAll(imageOrigin, '') : html);
+}
+
+/* A link's own target would open inside the frame, where most sites refuse to load. */
+function openLinksOutside(html: string): string {
+  return html.replace(/<(?:a|area)\b[^>]*>/gi, (tag) =>
+    tag.replace(/\starget\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ''),
+  );
+}
 
 /* A typographic floor for mail that arrives with none of its own. */
 
@@ -83,22 +108,46 @@ const FRAME_STYLES = `
 `;
 
 export function EmailBody({
+  id,
   html,
   text,
+  imageOrigin,
 }: {
+  id: string;
   html: string | null;
   text: string | null;
+  imageOrigin: string | null;
 }) {
+  // Held against the message, so saying yes to one does not say yes to the next.
+  const [allowedId, setAllowedId] = useState<string | null>(null);
+  const remote = allowedId === id;
+  const blocked = useMemo(
+    () => Boolean(html) && hasRemoteImages(html!, imageOrigin),
+    [html, imageOrigin],
+  );
+
   if (html) {
-    const srcDoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}"><style>${FRAME_STYLES}</style></head><body>${html}</body></html>`;
+    const srcDoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${contentPolicy(imageOrigin, remote)}"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${FRAME_STYLES}</style></head><body>${openLinksOutside(html)}</body></html>`;
 
     return (
-      <iframe
-        title="Message body"
-        sandbox=""
-        srcDoc={srcDoc}
-        className="h-[60vh] w-full rounded-md border border-border bg-white"
-      />
+      <div className="flex flex-col gap-2">
+        {blocked && !remote ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs text-muted-foreground">
+            <span>
+              Linked pictures are hidden. Loading them tells the sender you opened this.
+            </span>
+            <Button variant="outline" size="sm" onClick={() => setAllowedId(id)}>
+              Show pictures
+            </Button>
+          </div>
+        ) : null}
+        <iframe
+          title="Message body"
+          sandbox="allow-popups allow-popups-to-escape-sandbox"
+          srcDoc={srcDoc}
+          className="h-[60vh] w-full rounded-md border border-border bg-white"
+        />
+      </div>
     );
   }
 
@@ -111,6 +160,30 @@ export function EmailBody({
       This message has no text or HTML body.
     </p>
   );
+}
+
+/** Web addresses only: `javascript:` and friends never become a link. */
+function withLinks(text: string) {
+  return text.split(/(https?:\/\/[^\s<>"']+)/gi).map((part, index) => {
+    if (index % 2 === 0) return part;
+
+    const trailing = part.match(part.includes('(') ? /[.,;:!?\]]+$/ : /[.,;:!?)\]]+$/)?.[0] ?? '';
+    const url = trailing ? part.slice(0, -trailing.length) : part;
+
+    return (
+      <span key={index}>
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          className="text-primary underline underline-offset-2"
+        >
+          {url}
+        </a>
+        {trailing}
+      </span>
+    );
+  });
 }
 
 /**
@@ -143,12 +216,12 @@ function PlainTextBody({ text }: { text: string }) {
         if (quoted) {
           return (
             <blockquote key={index}>
-              {block.replace(/^[ \t]*>[ ]?/gm, '')}
+              {withLinks(block.replace(/^[ \t]*>[ ]?/gm, ''))}
             </blockquote>
           );
         }
 
-        return <p key={index}>{block}</p>;
+        return <p key={index}>{withLinks(block)}</p>;
       })}
     </div>
   );

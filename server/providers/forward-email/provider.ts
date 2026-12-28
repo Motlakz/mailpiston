@@ -188,6 +188,10 @@ export class ForwardEmailProvider implements MailProvider {
           contentType: attachment.contentType,
           content: attachment.content,
           encoding: 'base64',
+          ...(attachment.contentId && {
+            cid: attachment.contentId,
+            contentDisposition: 'inline',
+          }),
         })),
       }),
     });

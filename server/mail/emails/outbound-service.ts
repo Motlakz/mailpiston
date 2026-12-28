@@ -3,7 +3,9 @@ import 'server-only';
 import { ConflictError, NotFoundError, ValidationError } from '@/server/core/errors';
 import type { AddressWithDomain, Email } from '@/server/core/types';
 import { formatSender, parseSender } from '@/server/core/validation/sender';
-import type { MailProvider } from '@/server/providers/types';
+import type { AttachmentStore } from '@/server/mail/attachments/attachment-store';
+import { identifyAttachments } from '@/server/mail/attachments/inline-images';
+import type { MailProvider, OutboundAttachment } from '@/server/providers/types';
 import type { EgressBudget } from './egress-budget';
 import type {
   AddressRepository,
@@ -48,11 +50,13 @@ export interface SendInput {
   subject: string;
   text?: string;
   html?: string;
+  attachments?: OutboundAttachment[];
 }
 
 export interface ReplyInput {
   text?: string;
   html?: string;
+  attachments?: OutboundAttachment[];
   /** Defaults to the sender of the message being answered. */
   to?: string[];
   cc?: string[];
@@ -84,6 +88,8 @@ export class OutboundService {
     private readonly senders?: {
       ensureSendable(addressId: string): Promise<unknown>;
     },
+    /** Keeps our own copy of what was attached, for the thread view. */
+    private readonly files?: Pick<AttachmentStore, 'save'>,
   ) {}
 
   async send(input: SendInput): Promise<Email> {
@@ -117,7 +123,7 @@ export class OutboundService {
       html: input.html ?? null,
       inReplyTo: null,
       references: [],
-    });
+    }, input.attachments);
 
     return this.dispatch(queued, () =>
       this.provider.send({
@@ -128,6 +134,7 @@ export class OutboundService {
         subject: input.subject,
         text: input.text,
         html: input.html,
+        attachments: input.attachments,
       }),
     );
   }
@@ -184,7 +191,7 @@ export class OutboundService {
       html: input.html ?? null,
       inReplyTo: parentId,
       references,
-    });
+    }, input.attachments);
 
     const sent = await this.dispatch(queued, () =>
       this.provider.reply({
@@ -194,6 +201,7 @@ export class OutboundService {
         subject,
         text: input.text,
         html: input.html,
+        attachments: input.attachments,
         inReplyTo: parentId ?? '',
         references,
       }),
@@ -348,13 +356,18 @@ export class OutboundService {
     html: string | null;
     inReplyTo: string | null;
     references: string[];
-  }): Promise<Email> {
+  }, attachments: OutboundAttachment[] = []): Promise<Email> {
     if (!data.text && !data.html) {
       throw new ValidationError('A message needs a text or HTML body');
     }
 
+    const body = identifyAttachments(data.html, attachments);
+    // Only a message whose files we keep should point at our ids for them.
+    const keep = attachments.length > 0 && this.files !== undefined;
+
     const email = await this.emails.create({
       ...data,
+      html: keep ? body.html : data.html,
       providerMessageId: null,
       messageId: null,
       // Inbound dedupe only; there is no provider delivery to replay here.
@@ -371,6 +384,18 @@ export class OutboundService {
       type: 'email.queued',
       metadata: { to: data.to, cc: data.cc, subject: data.subject },
     });
+
+    if (keep) {
+      try {
+        for (const file of await this.files!.save(email.id, body.attachments)) {
+          await this.emails.addAttachment({ ...file, emailId: email.id, prunedAt: null });
+        }
+      } catch (error) {
+        // The recipient's copy is the one that matters. A bucket outage costs
+        // us the record of the file, not the customer their mail.
+        console.error('Could not keep a copy of sent attachments', email.id, error);
+      }
+    }
 
     return email;
   }

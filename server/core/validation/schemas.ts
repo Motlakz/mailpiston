@@ -67,10 +67,53 @@ export const updateAddressSchema = z
 
 const recipients = z.array(z.email()).min(1).max(50);
 
+/**
+ * All of a message's files together. Base64 adds a third, and Gmail refuses
+ * anything over 25 MB.
+ */
+export const MAX_SEND_ATTACHMENT_BYTES = 18_000_000;
+
+const attachments = z
+  .array(
+    z.object({
+      filename: z.string().trim().min(1).max(255),
+      contentType: z
+        .string()
+        .trim()
+        .max(127)
+        .regex(/^[\w.+-]+\/[\w.+-]+$/, 'Must be a MIME type, such as image/png')
+        .default('application/octet-stream'),
+      // Searches for a bad character instead of matching the whole value, which
+      // stays cheap on a file of many megabytes.
+      content: z
+        .string()
+        .min(1)
+        .refine(
+          (value) => value.length % 4 === 0 && !/[^A-Za-z0-9+/=]/.test(value),
+          { message: 'Must be base64' },
+        ),
+      /** Show it in the HTML with `<img src="cid:…">`. */
+      contentId: z
+        .string()
+        .trim()
+        .regex(/^[\w.@+-]{1,200}$/, 'Use letters, numbers and . _ @ + - only')
+        .optional(),
+    }),
+  )
+  .max(20)
+  .refine(
+    (files) =>
+      files.reduce((total, file) => total + file.content.length * 0.75, 0) <=
+      MAX_SEND_ATTACHMENT_BYTES,
+    { message: 'Attachments can be at most 18 MB together' },
+  )
+  .optional();
+
 /** A body has to be *something*: an empty message is never intentional. */
 const messageBody = {
   text: z.string().max(1_000_000).optional(),
   html: z.string().max(1_000_000).optional(),
+  attachments,
 };
 
 const hasBody = (value: { text?: string; html?: string }) =>

@@ -209,10 +209,13 @@ export interface FlaggedMessage {
   createdAt: Date;
 }
 
-/** `prunedAt` is set by retention, never at capture. */
+/**
+ * `prunedAt` is set by retention, never at capture. The id is minted by the
+ * caller, because the stored HTML and the storage key both name it.
+ */
 export type CreateAttachmentData = Omit<
   EmailAttachment,
-  'id' | 'emailId' | 'createdAt' | 'prunedAt'
+  'emailId' | 'createdAt' | 'prunedAt'
 >;
 
 /**
@@ -294,7 +297,7 @@ export interface EmailRepository {
   ): Promise<Email>;
 
   addAttachment(
-    data: Omit<EmailAttachment, 'id' | 'createdAt'>,
+    data: Omit<EmailAttachment, 'id' | 'createdAt'> & { id?: string },
   ): Promise<EmailAttachment>;
   listAttachments(emailId: string): Promise<EmailAttachment[]>;
   findAttachment(id: string): Promise<EmailAttachment | null>;

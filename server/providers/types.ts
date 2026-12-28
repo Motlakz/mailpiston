@@ -84,6 +84,8 @@ export interface OutboundAttachment {
   contentType: string;
   /** Base64. Bytes are read from R2 at send time, never held in Postgres. */
   content: string;
+  /** Set for a picture the HTML shows with `cid:`. */
+  contentId?: string;
 }
 
 export interface SendEmailInput {

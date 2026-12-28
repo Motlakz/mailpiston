@@ -1,9 +1,11 @@
 import 'server-only';
 
+import { messageUrl } from '@/server/core/config';
 import { randomToken, sha256Hex } from '@/server/core/crypto';
 import { mapWithConcurrency } from '@/server/core/concurrency';
 import { ConflictError } from '@/server/core/errors';
 import type { AddressWithDomain, Email } from '@/server/core/types';
+import type { LoadedAttachments } from '@/server/mail/attachments/attachment-store';
 import type { EgressBudget } from '@/server/mail/emails/egress-budget';
 import type { MailProvider } from '@/server/providers/types';
 import type {
@@ -58,6 +60,14 @@ export class ForwardingService {
     private readonly egressBudget: EgressBudget = {
       async reserve() {},
     },
+    /** The message's stored files, so a forward carries what the original did. */
+    private readonly files: {
+      loadForSending(email: Email): Promise<LoadedAttachments>;
+    } = {
+      async loadForSending() {
+        return { attachments: [], omitted: [] };
+      },
+    },
   ) {}
 
   async forward(input: {
@@ -91,11 +101,12 @@ export class ForwardingService {
     // A workspace-wide relay made support@one.example appear to reply through
     // reply+token@another.example when both domains belonged to one operator.
     const relayDomain = await this.domains.findByName(input.address.domainName);
+    const files = await this.loadFiles(input.email);
     const outcomes = await mapWithConcurrency(targets, 5, async (target) => {
       try {
         await this.notify(
           target,
-          input,
+          { ...input, files },
           relayDomain?.relayEnabled && relayDomain.status === 'verified'
             ? relayDomain.name
             : null,
@@ -122,9 +133,23 @@ export class ForwardingService {
     };
   }
 
+  /** A copy without its files still beats no copy, so this never throws. */
+  private async loadFiles(email: Email): Promise<LoadedAttachments> {
+    try {
+      return await this.files.loadForSending(email);
+    } catch (error) {
+      console.error('Could not load attachments to forward', email.id, error);
+      return { attachments: [], omitted: ['Attachments'] };
+    }
+  }
+
   private async notify(
     target: ForwardTarget,
-    { email, address }: { email: Email; address: AddressWithDomain },
+    {
+      email,
+      address,
+      files,
+    }: { email: Email; address: AddressWithDomain; files: LoadedAttachments },
     relayDomain: string | null,
   ): Promise<void> {
     if (!relayDomain) {
@@ -161,10 +186,11 @@ export class ForwardingService {
       to: [target.email],
       replyTo,
       subject: email.subject ?? '(no subject)',
-      text: notificationBody(email, address.email),
+      text: notificationBody(email, address.email, files.omitted),
       ...(email.html
-        ? { html: notificationHtml(email, address.email) }
+        ? { html: notificationHtml(email, address.email, files.omitted) }
         : {}),
+      ...(files.attachments.length > 0 ? { attachments: files.attachments } : {}),
       headers: {
         // Loop prevention: our own ingress drops anything wearing these, and
         // well-behaved autoresponders stay quiet for `auto-generated`.
@@ -206,12 +232,19 @@ export class ForwardingService {
   }
 }
 
-function notificationBody(email: Email, managedAddress: string): string {
+function notificationBody(
+  email: Email,
+  managedAddress: string,
+  omitted: string[],
+): string {
   const header = [
     'MailPiston delivery',
     `Original sender: ${email.from}`,
     `Received by MailPiston at: ${managedAddress}`,
     `Reply to this message and MailPiston sends it to ${email.from} as ${managedAddress}.`,
+    ...(omitted.length > 0
+      ? [`Not included here: ${omitted.join(', ')}. Open it at ${messageUrl(email.id)}`]
+      : []),
   ]
     .join('\n');
 
@@ -224,19 +257,36 @@ function notificationBody(email: Email, managedAddress: string): string {
  * `Reply-To` look like an accidental loop. Keep the original HTML intact, but
  * put an escaped routing explanation in the visible HTML alternative too.
  */
-function notificationHtml(email: Email, managedAddress: string): string {
+function notificationHtml(
+  email: Email,
+  managedAddress: string,
+  omitted: string[],
+): string {
   const sender = escapeHtml(email.from);
   const receivedAt = escapeHtml(managedAddress);
 
-  return [
+  const banner = [
     '<div style="border:1px solid #d4d4d4;padding:12px;margin:0 0 16px;font-family:system-ui,sans-serif;font-size:14px;line-height:1.5">',
     '<strong>MailPiston delivery</strong><br>',
     `Original sender: ${sender}<br>`,
     `Received by MailPiston at: ${receivedAt}<br>`,
     `Reply to this message and MailPiston will send your response to ${sender} as ${receivedAt}.`,
+    ...(omitted.length > 0
+      ? [
+          `<br>Not included here: ${escapeHtml(omitted.join(', '))}. <a href="${escapeHtml(messageUrl(email.id))}">Open it in MailPiston</a>.`,
+        ]
+      : []),
     '</div>',
-    email.html ?? '',
   ].join('');
+
+  // Inside the original's own <body>. In front of it, the document's <head>
+  // lands mid-page, and clients then drop its styles.
+  const html = email.html ?? '';
+  const open = html.match(/<body\b[^>]*>/i);
+  if (open?.index === undefined) return banner + html;
+
+  const at = open.index + open[0].length;
+  return html.slice(0, at) + banner + html.slice(at);
 }
 
 function escapeHtml(value: string): string {

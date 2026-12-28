@@ -131,7 +131,24 @@ additive change into an outage.
 Never in the payload: inline attachment bytes, raw MIME, provider session
 objects, reply-relay tokens, or the personal mailboxes a message may also have
 been forwarded to. Attachments arrive as metadata plus an authenticated
-`downloadUrl` that you fetch with your own API key.
+`downloadUrl` that you fetch with your own API key. It answers with a redirect to
+a link that works for five minutes, so follow redirects and save the file rather
+than the link. A picture inside `data.html` reads `cid:<attachment id>`, which
+matches one of `data.attachments`.
+
+To send files, pass `attachments` to `send` or `reply`, up to 18 MB together:
+
+```ts
+await mailpiston.send({
+  from: 'gifts@yourdomain.com',
+  to: ['someone@example.com'],
+  subject: 'Your gift',
+  html: '<img src="cid:card" alt="Gift card">',
+  attachments: [
+    { filename: 'card.png', contentType: 'image/png', content: base64, contentId: 'card' },
+  ],
+});
+```
 
 `data.html` is untrusted input written by whoever sent the mail. Sanitize it
 before rendering it anywhere.

@@ -106,7 +106,6 @@ export class NeonEmailRepository implements EmailRepository {
         if (input.attachments.length > 0) {
           await tx.insert(emailAttachments).values(
             input.attachments.map((attachment) => ({
-              id: newId('attachment'),
               tenantId: this.tenantId,
               emailId: emailRow.id,
               ...attachment,

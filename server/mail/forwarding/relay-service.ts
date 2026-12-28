@@ -3,7 +3,10 @@ import 'server-only';
 import { sha256Hex, timingSafeEqual } from '@/server/core/crypto';
 import { createInboundFingerprint } from '@/server/core/idempotency';
 import type { Email } from '@/server/core/types';
-import type { NormalizedInboundEmail } from '@/server/providers/types';
+import type {
+  NormalizedInboundEmail,
+  OutboundAttachment,
+} from '@/server/providers/types';
 import type {
   EmailRepository,
   EndpointRepository,
@@ -131,8 +134,16 @@ export class RelayService {
 
     // `reply` owns the threading headers, the `From:`, and the persistence, so
     // a relayed reply and a dashboard reply are the same customer-facing thing.
+    const attachments = await this.replyFiles(parent.id, normalized);
+    const text = normalized.text ?? '';
     const sent = await this.outbound.reply(parent.id, {
-      text: stripQuotedReply(normalized.text ?? ''),
+      // A photo sent with no words is a complete reply. Falling back to the
+      // whole text there would send the customer our own quoted notification.
+      text:
+        attachments.length > 0
+          ? stripQuotedReply(text, '') || 'See attached.'
+          : stripQuotedReply(text),
+      ...(attachments.length > 0 ? { attachments } : {}),
     });
 
     await this.events.create({
@@ -148,6 +159,41 @@ export class RelayService {
     });
 
     return { status: 'relayed', emailId: sent.id };
+  }
+
+  /**
+   * What the operator attached, minus what their mail app quoted back.
+   *
+   * Replying to a message with pictures in it sends those pictures again, and
+   * the customer does not need their own logo returned as an attachment.
+   */
+  private async replyFiles(
+    parentId: string,
+    normalized: NormalizedInboundEmail,
+  ): Promise<OutboundAttachment[]> {
+    if (normalized.attachments.length === 0) return [];
+
+    const original = new Set(
+      (await this.emails.listAttachments(parentId)).flatMap((row) => [
+        row.id,
+        `${row.filename}\0${row.sizeBytes}`,
+      ]),
+    );
+
+    return normalized.attachments
+      .filter((file) => {
+        const size = Buffer.byteLength(file.content, 'base64');
+        return (
+          size > 0 &&
+          !original.has(file.contentId ?? '') &&
+          !original.has(`${file.filename}\0${size}`)
+        );
+      })
+      .map(({ filename, contentType, content }) => ({
+        filename,
+        contentType,
+        content,
+      }));
   }
 
   /** Who the reply is actually going to: the last message the customer sent. */
@@ -258,7 +304,7 @@ function isAutoResponse(normalized: NormalizedInboundEmail): boolean {
  * This strips what is mechanical — the `>` block, the attribution line above
  * it, and anything after the `-- ` signature marker — and claims nothing more.
  */
-export function stripQuotedReply(text: string): string {
+export function stripQuotedReply(text: string, fallback = text.trim()): string {
   const lines = text.split(/\r?\n/);
   const kept: string[] = [];
 
@@ -282,5 +328,5 @@ export function stripQuotedReply(text: string): string {
     kept.push(line);
   }
 
-  return kept.join('\n').trim() || text.trim();
+  return kept.join('\n').trim() || fallback;
 }

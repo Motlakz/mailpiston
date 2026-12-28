@@ -3,15 +3,17 @@ import { notFound } from 'next/navigation';
 
 import { Icon } from '@/components/icon';
 import { PageHeader } from '@/components/layout/page-shell';
+import { AttachmentList } from '@/components/mail/attachment-list';
 import { EmailBody } from '@/components/mail/email-body';
 import { EventTimeline } from '@/components/mail/event-timeline';
 import { ReplyForm } from '@/components/mail/compose';
 import { MessageActions } from '@/components/mail/message-actions';
 import { SenderActions } from '@/components/mail/sender-actions';
 import type { Email } from '@/server/core/types';
-import { formatBytes } from '@/lib/format';
 import { senderStandingFor } from '@/server/mail/filtering/sender-policy-service';
+import { displayBody } from '@/server/mail/attachments/display-body';
 import { repositoriesFor } from '@/server/repositories';
+import { getStorage } from '@/server/storage';
 import { requireOperatorPage } from '@/server/core/auth';
 
 export const metadata = { title: 'Message · MailPiston' };
@@ -36,6 +38,7 @@ export default async function EmailPage({
       : null,
     repositories.mailFilters.lists(),
   ]);
+  const { files, ...body } = await displayBody(email, attachments, getStorage);
 
   return (
     <>
@@ -98,39 +101,13 @@ export default async function EmailPage({
         <Field label="Status">{email.status}</Field>
       </dl>
 
-      <EmailBody html={email.html} text={email.text} />
+      <EmailBody id={email.id} {...body} />
 
       {email.direction === 'inbound' && !email.deletedAt && email.spamVerdict !== 'spam' ? (
         <ReplyForm emailId={email.id} />
       ) : null}
 
-      {attachments.length > 0 ? (
-        <section className="mt-5">
-          <h2 className="mb-2 text-sm font-medium">
-            Attachments ({attachments.length})
-          </h2>
-          <ul className="divide-y divide-border overflow-hidden rounded-lg bg-card ring-1 ring-foreground/10">
-            {attachments.map((attachment) => (
-              <li key={attachment.id} className="flex items-center gap-3 px-4 py-2.5">
-                <Icon name="attachment" size={14} className="text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate text-sm">
-                  {attachment.filename}
-                </span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {formatBytes(attachment.sizeBytes)}
-                </span>
-                <a
-                  href={`/api/v1/attachments/${attachment.id}/download`}
-                  className="inline-flex shrink-0 items-center gap-1.5 text-xs text-primary hover:underline"
-                >
-                  <Icon name="download" size={13} />
-                  Download
-                </a>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      <AttachmentList files={files} />
 
       {events.items.length > 0 ? (
         <section className="mt-5">

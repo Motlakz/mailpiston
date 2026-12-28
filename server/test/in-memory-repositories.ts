@@ -317,10 +317,8 @@ export class InMemoryEmailRepository implements EmailRepository {
     this.threads.recordMessage(threadId, email.from);
 
     for (const attachment of input.attachments) {
-      const id = nextId('att');
-      this.attachments.set(id, {
+      this.attachments.set(attachment.id, {
         ...attachment,
-        id,
         emailId: email.id,
         prunedAt: null,
         createdAt: now,
@@ -414,11 +412,11 @@ export class InMemoryEmailRepository implements EmailRepository {
   }
 
   async addAttachment(
-    data: Omit<EmailAttachment, 'id' | 'createdAt'>,
+    data: Omit<EmailAttachment, 'id' | 'createdAt'> & { id?: string },
   ): Promise<EmailAttachment> {
     const attachment: EmailAttachment = {
       ...data,
-      id: nextId('att'),
+      id: data.id ?? nextId('att'),
       createdAt: new Date(),
     };
     this.attachments.set(attachment.id, attachment);

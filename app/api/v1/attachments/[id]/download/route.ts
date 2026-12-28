@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { GoneError, NotFoundError } from '@/server/core/errors';
 import { withApi } from '@/server/core/http';
 import { repositoriesFor } from '@/server/repositories';
-import { getStorage } from '@/server/storage';
+import { attachmentDisposition, getStorage } from '@/server/storage';
 
 /** Long enough to click, short enough that a leaked URL expires by itself. */
 const PRESIGNED_TTL_SECONDS = 300;
@@ -49,7 +49,7 @@ export const GET = withApi(
       headers: {
         'Content-Type': attachment.contentType,
         'Content-Length': String(bytes.byteLength),
-        'Content-Disposition': `attachment; filename="${attachment.filename.replace(/[^\w.\- ]+/g, '_')}"`,
+        'Content-Disposition': attachmentDisposition(attachment.filename),
         // Attachments arrive from strangers. Nothing here should ever be
         // interpreted by the browser as part of this origin.
         'Content-Security-Policy': "default-src 'none'; sandbox",

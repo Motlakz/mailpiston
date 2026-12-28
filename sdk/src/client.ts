@@ -58,6 +58,16 @@ export type Sender =
   | { from: string; addressId?: never }
   | { addressId: string; from?: never };
 
+export interface AttachmentInput {
+  filename: string;
+  /** A MIME type. Defaults to `application/octet-stream`. */
+  contentType?: string;
+  /** The file's bytes as base64. All files together can be up to 18 MB. */
+  content: string;
+  /** Set it to show a picture in the HTML: `<img src="cid:logo">`. */
+  contentId?: string;
+}
+
 export type SendInput = Sender & {
   to: string[];
   cc?: string[];
@@ -65,6 +75,7 @@ export type SendInput = Sender & {
   subject: string;
   text?: string;
   html?: string;
+  attachments?: AttachmentInput[];
 };
 
 export interface ReplyInput {
@@ -72,6 +83,7 @@ export interface ReplyInput {
   cc?: string[];
   text?: string;
   html?: string;
+  attachments?: AttachmentInput[];
   /**
    * Optional, and only ever a display name: a reply goes out as the address
    * the message it answers belongs to. Naming a different address is an error

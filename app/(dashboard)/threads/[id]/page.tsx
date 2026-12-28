@@ -3,9 +3,12 @@ import { notFound } from 'next/navigation';
 
 import { Icon } from '@/components/icon';
 import { PageHeader } from '@/components/layout/page-shell';
+import { AttachmentList } from '@/components/mail/attachment-list';
 import { EmailBody } from '@/components/mail/email-body';
 import { BinThreadButton } from '@/components/mail/message-actions';
+import { displayBody } from '@/server/mail/attachments/display-body';
 import { repositoriesFor } from '@/server/repositories';
+import { getStorage } from '@/server/storage';
 import { requireOperatorPage } from '@/server/core/auth';
 
 export const metadata = { title: 'Thread · MailPiston' };
@@ -29,7 +32,18 @@ export default async function ThreadPage({
 
   // The list pages newest-first everywhere else; a conversation reads the
   // other way round.
-  const messages = [...items].reverse();
+  const messages = await Promise.all(
+    [...items].reverse().map(async (message) => ({
+      ...message,
+      body: await displayBody(
+        message,
+        message.attachmentCount > 0
+          ? await repositories.emails.listAttachments(message.id)
+          : [],
+        getStorage,
+      ),
+    })),
+  );
 
   return (
     <>
@@ -91,8 +105,14 @@ export default async function ThreadPage({
               </Link>
             </header>
 
-            <div className="px-4 py-3">
-              <EmailBody html={message.html} text={message.text} />
+            <div className="flex flex-col gap-3 px-4 py-3">
+              <EmailBody
+                id={message.id}
+                html={message.body.html}
+                text={message.body.text}
+                imageOrigin={message.body.imageOrigin}
+              />
+              <AttachmentList files={message.body.files} />
             </div>
           </article>
         ))}
