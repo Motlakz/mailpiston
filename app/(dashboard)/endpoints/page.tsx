@@ -82,13 +82,10 @@ export default async function EndpointsPage({
           ? ((await repositories.endpoints.getWebhookConfig(endpoint.id))?.url ??
             null)
           : null,
-      deliveries:
-        endpoint.type === 'webhook'
-          ? await repositories.deliveries.listForEndpoint(
-              endpoint.id,
-              DELIVERY_LOG_LIMIT,
-            )
-          : [],
+      deliveries: await repositories.deliveries.listForEndpoint(
+        endpoint.id,
+        DELIVERY_LOG_LIMIT,
+      ),
       recipients: (await repositories.endpoints.listRecipients(endpoint.id)).map(
         (recipient) => ({
           id: recipient.id,
@@ -306,7 +303,7 @@ export default async function EndpointsPage({
                   </section>
                 </div>
 
-                {endpoint.type === 'webhook' ? (
+                {endpoint.type === 'webhook' || deliveries.length > 0 ? (
                   <details className="endpoint-card__log">
                     <summary>
                       Recent deliveries

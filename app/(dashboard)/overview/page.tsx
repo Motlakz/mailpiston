@@ -6,6 +6,7 @@ import { Card } from '@/components/ui/card';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { repositoriesFor } from '@/server/repositories';
 import { requireOperatorPage } from '@/server/core/auth';
+import { loadAttention, type AttentionItem } from '@/server/mail/alerts/attention';
 
 export const metadata = { title: 'Overview · MailPiston' };
 
@@ -20,10 +21,11 @@ export const metadata = { title: 'Overview · MailPiston' };
 export default async function OverviewPage() {
   const { tenantId } = await requireOperatorPage();
   const repositories = repositoriesFor(tenantId);
-  const [domains, addresses, bindings] = await Promise.all([
+  const [domains, addresses, bindings, attention] = await Promise.all([
     repositories.domains.list(),
     repositories.addresses.list(),
     repositories.endpoints.listBindings(),
+    loadAttention(tenantId, repositories),
   ]);
 
   const verified = domains.filter((domain) => domain.status === 'verified').length;
@@ -35,6 +37,8 @@ export default async function OverviewPage() {
         title="Overview"
         description="One operator, every domain you manage, one control plane."
       />
+
+      {attention.length > 0 ? <Attention items={attention} /> : null}
 
       <div className="overview-stats grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="Domains" value={domains.length} href="/domains" icon="domains" tone="blue" />
@@ -89,6 +93,34 @@ export default async function OverviewPage() {
         </Card>
       </div>
     </>
+  );
+}
+
+function Attention({ items }: { items: AttentionItem[] }) {
+  return (
+    <section aria-label="Needs attention" className="mb-4 overflow-hidden rounded-lg bg-card ring-1 ring-foreground/10">
+      <ul className="divide-y divide-border">
+        {items.map((item) => (
+          <li key={item.id}>
+            <Link
+              href={item.href}
+              className="flex items-start gap-3 px-4 py-3 transition-colors hover:bg-muted/50"
+            >
+              <Icon
+                name="failed"
+                size={16}
+                className={`mt-0.5 shrink-0 ${item.level === 'critical' ? 'text-destructive' : 'text-warning'}`}
+              />
+              <span className="min-w-0 flex-1">
+                <strong className="block text-sm font-medium">{item.title}</strong>
+                <span className="block text-xs text-muted-foreground">{item.detail}</span>
+              </span>
+              <Icon name="arrowRight" size={14} className="mt-1 shrink-0 text-muted-foreground" />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

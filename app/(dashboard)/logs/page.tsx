@@ -5,7 +5,7 @@ import {
 } from '@/components/layout/pagination';
 import { LogFilters } from '@/components/mail/log-filters';
 import { EventTimeline } from '@/components/mail/event-timeline';
-import { MAIL_EVENT_TYPES, type MailEventType } from '@/server/core/types';
+import { MAIL_EVENT_TYPES } from '@/server/core/types';
 import { repositoriesFor } from '@/server/repositories';
 import { requireOperatorPage } from '@/server/core/auth';
 
@@ -30,7 +30,8 @@ export default async function LogsPage({
   const repositories = repositoriesFor(tenantId);
   const params = await searchParams;
 
-  const type = single(params.type);
+  const requestedType = single(params.type);
+  const type = MAIL_EVENT_TYPES.find((known) => known === requestedType);
   const addressId = single(params.addressId);
   const endpointId = single(params.endpointId);
   const since = single(params.since);
@@ -47,7 +48,7 @@ export default async function LogsPage({
     : undefined;
 
   const page = await repositories.events.list({
-    types: type ? [type as MailEventType] : undefined,
+    types: type ? [type] : undefined,
     addressId: address?.id,
     // Rejections carry no message and therefore no address — only a recipient.
     // Passing it in is what stops the address filter from hiding exactly the

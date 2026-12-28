@@ -184,6 +184,26 @@ export async function checkRateLimit(
   }
 }
 
+/** How much of a window is used, without using any of it. */
+export async function readRateLimitUsage(
+  actor: RateLimitActor,
+  endpoint: string,
+  windowMs: number,
+): Promise<number> {
+  const { rows } = await pool.query<{ request_count: number }>(
+    `
+    SELECT request_count
+    FROM rate_limits
+    WHERE actor_key = $1
+      AND endpoint = $2
+      AND window_started_at > $3
+    `,
+    [actor, endpoint, new Date(Date.now() - windowMs)],
+  );
+
+  return rows[0]?.request_count ?? 0;
+}
+
 /** Headers every rate-limited response carries, allowed or not. */
 export function rateLimitHeaders(result: RateLimitResult): Record<string, string> {
   return {
